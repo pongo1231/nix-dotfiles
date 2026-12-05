@@ -74,12 +74,12 @@ in
                     in
                     {
                       inherit version;
-                      modDirVersion = "7.4.0-rc4";
+                      modDirVersion = "7.4.0-rc5";
                       src = pkgs.fetchFromGitHub {
                         owner = "torvalds";
                         repo = "linux";
-                        rev = "9437ee8b6cf607e883b36e44bd755968daaebd48";
-                        hash = "sha256-z3TOT5SsMgGX/FI8rRAH8K6iWJqeCh9tfI92bjZU5hk=";
+                        rev = "5dff0c81e94cd72d52bdfbb6044462c1be10f8d0";
+                        hash = "sha256-xjDyCjkmIvTX8IOj34Ctqn/FfuaGJBZXr47yYpTvb0Q=";
                       };
                     };
                 };
@@ -190,8 +190,16 @@ in
           name = "kernel build fixes for 7.4-rc4";
           patch = patch /linux/20261127_kernel_rc4_build_fixes.patch;
         }
+        {
+          name = "amd_pmf: opt-in STT limit overrides";
+          patch = patch /linux/20261204_amd_pmf_stt_override.patch;
+        }
       ]
       ++ lib.optionals (pkgs.stdenv.hostPlatform.system == "x86_64-linux") [
+        {
+          name = "pci: prefer MMCONFIG for config space accesses";
+          patch = patch /linux/20261201_josh_triplett_pci_prefer_mmconfig.patch;
+        }
         {
           name = "x86_64 levels";
           patch = patch /linux/20260831_eric_naim_arch_x86_add_x86_64_isa_and_zen4_compiler_optimizations_rebased.patch;

@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: pongo1231 <pongo@ecmec.eu>
+Date: Fri, 4 Dec 2026 00:00:00 +0100
+Subject: [PATCH] platform/x86/amd/pmf: add opt-in STT limit overrides
+
+Add module parameters so the STT limits sent to the SMU can be overridden at
+boot without changing the default firmware-provided values.
+
+  amd_pmf.stt_min_limit=30000
+  amd_pmf.stt_skin_temp_hs2=70
+  amd_pmf.stt_skin_temp_disable=1
+
+The defaults (0 / false) preserve stock behavior. The overrides are applied
+in amd_pmf_send_cmd() so they cover SPS, auto-mode, CNQF, and TEE callers.
+
+The Framework 13 AI 300 firmware does not use the granular-slider path for
+the STT limits, so those commands would otherwise never be sent. Re-assert
+the overrides explicitly at SPS init and after each profile change.
+
+Disabling skin temperature tracking sends the maximum APU/HS2 limit.
+---
+ drivers/platform/x86/amd/pmf/core.c | 56 +++++++++++++++++++++++++++++++++++++
+ drivers/platform/x86/amd/pmf/pmf.h  |  1 +
+ drivers/platform/x86/amd/pmf/sps.c  |  4 ++++
+ 3 files changed, 61 insertions(+)
+
+diff --git a/drivers/platform/x86/amd/pmf/core.c b/drivers/platform/x86/amd/pmf/core.c
+--- a/drivers/platform/x86/amd/pmf/core.c
++++ b/drivers/platform/x86/amd/pmf/core.c
+@@ -14,6 +14,7 @@
+ #include <linux/dev_printk.h>
+ #include <linux/iopoll.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/pci.h>
+ #include <linux/platform_device.h>
+@@ -21,6 +22,43 @@
+ #include <asm/amd/node.h>
+ #include "pmf.h"
+ 
++static unsigned int stt_min_limit_override;
++module_param_named(stt_min_limit, stt_min_limit_override, uint, 0644);
++MODULE_PARM_DESC(stt_min_limit,
++		 "Override SET_STT_MIN_LIMIT in milliwatts (0 keeps the BIOS value)");
++
++static unsigned int stt_skin_temp_hs2_override;
++module_param_named(stt_skin_temp_hs2, stt_skin_temp_hs2_override, uint, 0644);
++MODULE_PARM_DESC(stt_skin_temp_hs2,
++		 "Override SET_STT_LIMIT_HS2 in degrees Celsius (0 keeps the BIOS value)");
++
++static bool stt_skin_temp_disable;
++module_param_named(stt_skin_temp_disable, stt_skin_temp_disable, bool, 0644);
++MODULE_PARM_DESC(stt_skin_temp_disable,
++		 "Disable skin temperature throttling by sending the maximum APU/HS2 limit");
++
++void amd_pmf_apply_stt_overrides(struct amd_pmf_dev *dev)
++{
++	if (!stt_min_limit_override && !stt_skin_temp_hs2_override &&
++	    !stt_skin_temp_disable)
++		return;
++
++	if (stt_min_limit_override)
++		amd_pmf_send_cmd(dev, SET_STT_MIN_LIMIT, SET_CMD,
++				 stt_min_limit_override, NULL);
++
++	if (stt_skin_temp_disable) {
++		amd_pmf_send_cmd(dev, SET_STT_LIMIT_APU, SET_CMD,
++				 fixp_q88_fromint(255), NULL);
++		amd_pmf_send_cmd(dev, SET_STT_LIMIT_HS2, SET_CMD,
++				 fixp_q88_fromint(255), NULL);
++	} else if (stt_skin_temp_hs2_override) {
++		amd_pmf_send_cmd(dev, SET_STT_LIMIT_HS2, SET_CMD,
++				 fixp_q88_fromint(stt_skin_temp_hs2_override),
++				 NULL);
++	}
++}
++
+ /* PMF-SMU communication registers */
+ #define AMD_PMF_REGISTER_MESSAGE	0xA18
+ #define AMD_PMF_REGISTER_RESPONSE	0xA78
+@@ -173,6 +211,25 @@
+ 	int rc;
+ 	u32 val;
+ 
++	if (!get) {
++		switch (message) {
++		case SET_STT_MIN_LIMIT:
++			if (stt_min_limit_override)
++				arg = stt_min_limit_override;
++			break;
++		case SET_STT_LIMIT_APU:
++			if (stt_skin_temp_disable)
++				arg = fixp_q88_fromint(255);
++			break;
++		case SET_STT_LIMIT_HS2:
++			if (stt_skin_temp_disable)
++				arg = fixp_q88_fromint(255);
++			else if (stt_skin_temp_hs2_override)
++				arg = fixp_q88_fromint(stt_skin_temp_hs2_override);
++			break;
++		}
++	}
++
+ 	guard(mutex)(&dev->lock);
+ 
+ 	/* Wait until we get a valid response */
+diff --git a/drivers/platform/x86/amd/pmf/sps.c b/drivers/platform/x86/amd/pmf/sps.c
+--- a/drivers/platform/x86/amd/pmf/sps.c
++++ b/drivers/platform/x86/amd/pmf/sps.c
+@@ -389,6 +389,8 @@
+ 			return ret;
+ 	}
+ 
++	amd_pmf_apply_stt_overrides(pmf);
++
+ 	return 0;
+ }
+ 
+@@ -432,6 +434,8 @@
+ 		amd_pmf_set_sps_power_limits(dev);
+ 	}
+ 
++	amd_pmf_apply_stt_overrides(dev);
++
+ 	/* Create platform_profile structure and register */
+ 	dev->ppdev = devm_platform_profile_register(dev->dev, "amd-pmf", dev,
+ 						    &amd_pmf_profile_ops);
+diff --git a/drivers/platform/x86/amd/pmf/pmf.h b/drivers/platform/x86/amd/pmf/pmf.h
+--- a/drivers/platform/x86/amd/pmf/pmf.h
++++ b/drivers/platform/x86/amd/pmf/pmf.h
+@@ -1079,6 +1079,7 @@
+ int apmf_if_call_store_buffer(struct amd_pmf_dev *pdev, int fn, void *dest, size_t out_sz);
+ int apts_if_call_store_buffer(struct amd_pmf_dev *pdev, u32 index, void *data, size_t out_sz);
+ int amd_pmf_send_cmd(struct amd_pmf_dev *dev, u8 message, bool get, u32 arg, u32 *data);
++void amd_pmf_apply_stt_overrides(struct amd_pmf_dev *dev);
+ int amd_pmf_init_metrics_table(struct amd_pmf_dev *dev);
+ int apmf_install_handler(struct amd_pmf_dev *pmf_dev);
+ int apmf_os_power_slider_update(struct amd_pmf_dev *dev, u8 flag);
