@@ -12,11 +12,11 @@ buildGoModule (finalAttrs: {
   src = fetchFromGitHub {
     owner = "89luca89";
     repo = "distrobox";
-    rev = "f60fb9d35ecf5182c8235e703c312ab6affae643";
-    hash = "sha256-B8ZfuSBa7Nkv/zlt9winxQcQ6Vk0g6nNf2DxE+bch14=";
+    rev = "aace0cb034782bfd8490953c2ac4caf95485fb33";
+    hash = "sha256-ownGcYV+99T9pMokYX2otDg+9/b0fFVie+aRGbHqVZw=";
   };
 
-  vendorHash = "sha256-9/R3LTPzpmL8YEmwiCX1aAT6gNzdB10c4tXAzrnq5Zg=";
+  vendorHash = "sha256-ZojKkOJiEiRWby1oTIh7pxvgGXHtkORDsFGCyIoYB7M=";
 
   patches = [
     (patch /distrobox/fix-gnome-app-matching.patch)

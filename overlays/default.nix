@@ -80,16 +80,13 @@ in
   };
 
   lsfg-vk = prev.lsfg-vk.overrideAttrs (prevAttrs: {
-    src = final.fetchFromGitHub {
-      owner = "PancakeTAS";
-      repo = "lsfg-vk";
-      rev = "218820e8dc2d69c21a7a0775b5c47f2c447ed31a";
-      hash = "sha256-Qb3vufCzNpM1r+vgo8M9nnA7CENgGTithWG0oXqLKbI=";
-      fetchSubmodules = true;
-    };
+    version = "2.0.0";
 
-    patches = (prevAttrs.patches or [ ]) ++ [ (patch /lsfg-vk/slop.patch) ];
-    postPatch = "";
+    src = final.fetchgit {
+      url = "https://git.lsfg-vk.dev/lsfg-vk.git";
+      rev = "bdcea47610dc45323b3d600d450391f69a35f181";
+      hash = "sha256-OpHKESE4F3zwMrKT7tJpg4mQAo2EBfE5BPR1jf909e8=";
+    };
 
     postInstall = ''
       substituteInPlace "$out/share/vulkan/implicit_layer.d/VkLayer_LSFGVK_frame_generation.json" \
@@ -114,9 +111,9 @@ in
     src = final.fetchFromGitHub {
       owner = "ValveSoftware";
       repo = "gamescope";
-      rev = "2b5cf191d1047d6895516a834de8a72ac1c342f3";
+      rev = "4c506b04cd1752271b0cd9ad53e959d7136e51f9";
       fetchSubmodules = true;
-      hash = "sha256-y1s9aJ3YmPbd3FM3soGgmot0pgvjmoT8Rz0p52ZGDSs=";
+      hash = "sha256-F85AlDDUgyodAGvVCUJpDMHkmwzmZKOsU/3/hIz97fA=";
     };
     patches = (prevAttrs.patches or [ ]) ++ [ (patch /gamescope/fsr1lite-ls1.patch) ];
   });

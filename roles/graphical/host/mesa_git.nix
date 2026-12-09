@@ -34,16 +34,16 @@
           domain = "gitlab.freedesktop.org";
           owner = "mesa";
           repo = "mesa";
-          rev = "c5a74793c6a7383158271cc669ecc1174082c9b3";
-          hash = "sha256-m1lrwxJjJTcTiDAiEGvPTGfah7FPqY7Eb2PxTU6qjq8=";
+          rev = "860402aaca821c8f5132a03769da4d25893e7a0f";
+          hash = "sha256-DQkc3QlWann0eBPNH+Xj4bdXZcwkUSlC4Qg1q3NO6yY=";
         };
 
         venusProtocolSrc = pkgs.fetchFromGitLab {
           domain = "gitlab.freedesktop.org";
           owner = "virgl";
           repo = "venus-protocol";
-          rev = "4dadbf462d1fe8b192c8648c4f1a370601adf23e";
-          hash = "sha256-GmI4L8j63VN7iAZPwuKrzbjELJm3pNVHZaeTy6tdXJs=";
+          rev = "c26b440a5fb6a861b7e38deeeb18aed786d3ae6b";
+          hash = "sha256-bAluuOyWMWwgKkXrJ9TkgJv6a60xJ89bNcxI34irlGc=";
         };
 
         patches = prev.patches ++ [
