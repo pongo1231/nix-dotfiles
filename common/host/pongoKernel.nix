@@ -226,6 +226,10 @@ in
       ]
       ++ lib.optionals (pkgs.stdenv.hostPlatform.system == "aarch64-linux") [
         {
+          name = "arm64: use clang-compatible inline asm constraints";
+          patch = patch /linux/20261209_arm64_barrier_clang_constraints.patch;
+        }
+        {
           name = "disable panthor";
           patch = null;
           extraConfig = ''
