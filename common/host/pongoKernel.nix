@@ -78,8 +78,8 @@ in
                       src = pkgs.fetchFromGitHub {
                         owner = "torvalds";
                         repo = "linux";
-                        rev = "36727e33dc6a7655d52370afb22696a0b418d70c";
-                        hash = "sha256-wyW0xLbwDEPKu0DDT3sL8R67/epv++Cwgdo8SsFhDqg=";
+                        rev = "b83b037f934ea2bca81cc159e11e6814bb435ac7";
+                        hash = "sha256-NiAqV3x0yTEva32CXiC5MWKn51+JbrBCbo+hvuAxP3A=";
                       };
                     };
                 };
@@ -175,6 +175,10 @@ in
         {
           name = "ip tunnels: enable BIG TCP packets";
           patch = patch /linux/20261207_ip_tunnels_big_tcp.patch;
+        }
+        {
+          name = "security: Sashiko critical/high kernel fixes (2026-12-07)";
+          patch = patch /linux/20261207_sashiko_security_series.patch;
         }
         /*
           {
