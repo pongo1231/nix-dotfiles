@@ -74,12 +74,12 @@ in
                     in
                     {
                       inherit version;
-                      modDirVersion = "7.4.0-rc5";
+                      modDirVersion = "7.4.0-rc6";
                       src = pkgs.fetchFromGitHub {
                         owner = "torvalds";
                         repo = "linux";
-                        rev = "5dff0c81e94cd72d52bdfbb6044462c1be10f8d0";
-                        hash = "sha256-xjDyCjkmIvTX8IOj34Ctqn/FfuaGJBZXr47yYpTvb0Q=";
+                        rev = "36727e33dc6a7655d52370afb22696a0b418d70c";
+                        hash = "sha256-wyW0xLbwDEPKu0DDT3sL8R67/epv++Cwgdo8SsFhDqg=";
                       };
                     };
                 };
@@ -137,6 +137,10 @@ in
           patch = patch /linux/v1_20260925_michal_wilczynski_lib_lz4_stop_forking_upstream_lz4_vendor_it.patch;
         }
         {
+          name = "lib/zlib: update DEFLATE to zlib 1.2.3";
+          patch = patch /linux/20261206_linux_7_5_zlib_1_2_3.patch;
+        }
+        {
           name = "sched: improving latency of short slice tasks (rebased)";
           patch = patch /linux/v2_20261002_vincent_guittot_improving_latency_of_short_slice_tasks_rebased.patch;
         }
@@ -168,6 +172,10 @@ in
           name = "net: preserve shared-frag annotation, keep ESP out of shared frags";
           patch = patch /linux/20261023_net_preserve_shared_frags.patch;
         }
+        {
+          name = "ip tunnels: enable BIG TCP packets";
+          patch = patch /linux/20261207_ip_tunnels_big_tcp.patch;
+        }
         /*
           {
             name = "android: restore the legacy C binder driver";
@@ -196,6 +204,10 @@ in
         }
       ]
       ++ lib.optionals (pkgs.stdenv.hostPlatform.system == "x86_64-linux") [
+        {
+          name = "raid6: use normal stores in x86 x4 xor_syndrome";
+          patch = patch /linux/20261207_raid6_x86_normal_stores.patch;
+        }
         {
           name = "pci: prefer MMCONFIG for config space accesses";
           patch = patch /linux/20261201_josh_triplett_pci_prefer_mmconfig.patch;

@@ -1,0 +1,95 @@
+diff --git a/lib/raid/raid6/x86/avx2.c b/lib/raid/raid6/x86/avx2.c
+index 3cc2fe7ac42c..fbc1328574e1 100644
+--- a/lib/raid/raid6/x86/avx2.c
++++ b/lib/raid/raid6/x86/avx2.c
+@@ -435,18 +435,18 @@ static void raid6_avx24_xor_syndrome(int disks, int start, int stop,
+ 			asm volatile("vpxor %ymm13,%ymm12,%ymm12");
+ 			asm volatile("vpxor %ymm15,%ymm14,%ymm14");
+ 		}
+-		asm volatile("vmovntdq %%ymm2,%0" : "=m" (p[d]));
+-		asm volatile("vmovntdq %%ymm3,%0" : "=m" (p[d+32]));
+-		asm volatile("vmovntdq %%ymm10,%0" : "=m" (p[d+64]));
+-		asm volatile("vmovntdq %%ymm11,%0" : "=m" (p[d+96]));
++		asm volatile("vmovdqa %%ymm2,%0" : "=m" (p[d]));
++		asm volatile("vmovdqa %%ymm3,%0" : "=m" (p[d+32]));
++		asm volatile("vmovdqa %%ymm10,%0" : "=m" (p[d+64]));
++		asm volatile("vmovdqa %%ymm11,%0" : "=m" (p[d+96]));
+ 		asm volatile("vpxor %0,%%ymm4,%%ymm4" : : "m" (q[d]));
+ 		asm volatile("vpxor %0,%%ymm6,%%ymm6" : : "m" (q[d+32]));
+ 		asm volatile("vpxor %0,%%ymm12,%%ymm12" : : "m" (q[d+64]));
+ 		asm volatile("vpxor %0,%%ymm14,%%ymm14" : : "m" (q[d+96]));
+-		asm volatile("vmovntdq %%ymm4,%0" : "=m" (q[d]));
+-		asm volatile("vmovntdq %%ymm6,%0" : "=m" (q[d+32]));
+-		asm volatile("vmovntdq %%ymm12,%0" : "=m" (q[d+64]));
+-		asm volatile("vmovntdq %%ymm14,%0" : "=m" (q[d+96]));
++		asm volatile("vmovdqa %%ymm4,%0" : "=m" (q[d]));
++		asm volatile("vmovdqa %%ymm6,%0" : "=m" (q[d+32]));
++		asm volatile("vmovdqa %%ymm12,%0" : "=m" (q[d+64]));
++		asm volatile("vmovdqa %%ymm14,%0" : "=m" (q[d+96]));
+ 	}
+ 	asm volatile("sfence" : : : "memory");
+ 	asm volatile("vzeroupper");
+diff --git a/lib/raid/raid6/x86/avx512.c b/lib/raid/raid6/x86/avx512.c
+index 772bfc4af6df..520094efbb71 100644
+--- a/lib/raid/raid6/x86/avx512.c
++++ b/lib/raid/raid6/x86/avx512.c
+@@ -516,18 +516,18 @@ static void raid6_avx5124_xor_syndrome(int disks, int start, int stop,
+ 				     :
+ 				     : );
+ 		}
+-		asm volatile("vmovntdq %%zmm2,%0\n\t"
+-			     "vmovntdq %%zmm3,%1\n\t"
+-			     "vmovntdq %%zmm10,%2\n\t"
+-			     "vmovntdq %%zmm11,%3\n\t"
++		asm volatile("vmovdqa64 %%zmm2,%0\n\t"
++			     "vmovdqa64 %%zmm3,%1\n\t"
++			     "vmovdqa64 %%zmm10,%2\n\t"
++			     "vmovdqa64 %%zmm11,%3\n\t"
+ 			     "vpxorq %4,%%zmm4,%%zmm4\n\t"
+ 			     "vpxorq %5,%%zmm6,%%zmm6\n\t"
+ 			     "vpxorq %6,%%zmm12,%%zmm12\n\t"
+ 			     "vpxorq %7,%%zmm14,%%zmm14\n\t"
+-			     "vmovntdq %%zmm4,%4\n\t"
+-			     "vmovntdq %%zmm6,%5\n\t"
+-			     "vmovntdq %%zmm12,%6\n\t"
+-			     "vmovntdq %%zmm14,%7"
++			     "vmovdqa64 %%zmm4,%4\n\t"
++			     "vmovdqa64 %%zmm6,%5\n\t"
++			     "vmovdqa64 %%zmm12,%6\n\t"
++			     "vmovdqa64 %%zmm14,%7"
+ 			     :
+ 			     : "m" (p[d]),  "m" (p[d+64]), "m" (p[d+128]),
+ 			       "m" (p[d+192]), "m" (q[d]),  "m" (q[d+64]),
+diff --git a/lib/raid/raid6/x86/sse2.c b/lib/raid/raid6/x86/sse2.c
+index 43b09ce58270..da8374e506b6 100644
+--- a/lib/raid/raid6/x86/sse2.c
++++ b/lib/raid/raid6/x86/sse2.c
+@@ -432,18 +432,18 @@ static void raid6_sse24_xor_syndrome(int disks, int start, int stop,
+ 			asm volatile("pxor %xmm13,%xmm12");
+ 			asm volatile("pxor %xmm15,%xmm14");
+ 		}
+-		asm volatile("movntdq %%xmm2,%0" : "=m" (p[d]));
+-		asm volatile("movntdq %%xmm3,%0" : "=m" (p[d+16]));
+-		asm volatile("movntdq %%xmm10,%0" : "=m" (p[d+32]));
+-		asm volatile("movntdq %%xmm11,%0" : "=m" (p[d+48]));
++		asm volatile("movdqa %%xmm2,%0" : "=m" (p[d]));
++		asm volatile("movdqa %%xmm3,%0" : "=m" (p[d+16]));
++		asm volatile("movdqa %%xmm10,%0" : "=m" (p[d+32]));
++		asm volatile("movdqa %%xmm11,%0" : "=m" (p[d+48]));
+ 		asm volatile("pxor %0,%%xmm4" : : "m" (q[d]));
+ 		asm volatile("pxor %0,%%xmm6" : : "m" (q[d+16]));
+ 		asm volatile("pxor %0,%%xmm12" : : "m" (q[d+32]));
+ 		asm volatile("pxor %0,%%xmm14" : : "m" (q[d+48]));
+-		asm volatile("movntdq %%xmm4,%0" : "=m" (q[d]));
+-		asm volatile("movntdq %%xmm6,%0" : "=m" (q[d+16]));
+-		asm volatile("movntdq %%xmm12,%0" : "=m" (q[d+32]));
+-		asm volatile("movntdq %%xmm14,%0" : "=m" (q[d+48]));
++		asm volatile("movdqa %%xmm4,%0" : "=m" (q[d]));
++		asm volatile("movdqa %%xmm6,%0" : "=m" (q[d+16]));
++		asm volatile("movdqa %%xmm12,%0" : "=m" (q[d+32]));
++		asm volatile("movdqa %%xmm14,%0" : "=m" (q[d+48]));
+ 	}
+ 	asm volatile("sfence" : : : "memory");
+ 	kernel_fpu_end();
+
+base-commit: 7475ea8b58616b33c04afb976cf0fbaad9dd63fb
