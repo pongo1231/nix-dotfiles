@@ -48,6 +48,8 @@
     };
 
     steamos = {
+      enableVendorKernel = lib.mkForce false;
+      enableVendorMesa = lib.mkForce false;
       enableEarlyOOM = false;
       enableZram = false;
       enableSysctlConfig = false;

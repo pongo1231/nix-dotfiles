@@ -7,7 +7,29 @@
 let
   cross = config.pongo.pongoKernel.crossCompile;
 
-  scxCross = inputs.nixpkgs-kernel.legacyPackages.${cross.host}.pkgsCross.${cross.target};
+  scxCrossBase = inputs.nixpkgs-kernel.legacyPackages.${cross.host}.pkgsCross.${cross.target};
+
+  # Rust 1.99.1 bootstrap calls remove_file() on a directory while linking
+  # stage0's sysroot, then panics with "File exists".
+  rustcPatched = scxCrossBase.rust.packages.stable.rustc-unwrapped.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace src/bootstrap/src/lib.rs \
+        --replace-fail \
+          'if let Err(e) = fs::remove_file(dst)' \
+          'if dst.is_dir() { t!(fs::remove_dir_all(dst)); } if let Err(e) = fs::remove_file(dst)'
+    '';
+  });
+
+  scxCross = scxCrossBase.extend (final: prev: {
+    rust = prev.rust // {
+      packages = prev.rust.packages // {
+        stable = prev.rust.packages.stable.overrideScope (sFinal: sPrev: {
+          rustc-unwrapped = rustcPatched;
+          rustc = sPrev.rustc.override { rustc-unwrapped = rustcPatched; };
+        });
+      };
+    };
+  });
 
   scxRustscheds = scxCross.scx.rustscheds.overrideAttrs (
     prevAttrs:
