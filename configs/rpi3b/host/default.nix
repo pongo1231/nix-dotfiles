@@ -17,19 +17,46 @@ let
         --replace-fail \
           'if let Err(e) = fs::remove_file(dst)' \
           'if dst.is_dir() { t!(fs::remove_dir_all(dst)); } if let Err(e) = fs::remove_file(dst)'
+      substituteInPlace src/bootstrap/src/core/build_steps/compile.rs \
+        --replace-fail \
+          'builder.cp_link_r(&builder.initial_sysroot.join("lib"), &sysroot.join("lib"));' \
+          'if sysroot.join("lib").is_symlink() { t!(fs::remove_file(sysroot.join("lib"))); } builder.cp_link_r(&builder.initial_sysroot.join("lib"), &sysroot.join("lib"));'
+      substituteInPlace src/bootstrap/src/lib.rs \
+        --replace-fail \
+          '    pub fn cp_link_r(&self, src: &Path, dst: &Path) {' \
+          '    pub fn cp_link_r(&self, src: &Path, dst: &Path) {
+        if src == dst { return; }
+        if dst.exists() { let _ = fs::remove_file(dst); let _ = fs::remove_dir_all(dst); }
+        t!(fs::create_dir_all(dst));'
+      substituteInPlace src/bootstrap/src/lib.rs \
+        --replace-fail \
+          'if t!(f.file_type()).is_dir() {' \
+          'if t!(fs::metadata(&path)).is_dir() {'
+      substituteInPlace src/bootstrap/src/core/build_steps/compile.rs \
+        --replace-fail \
+          'if !src_path.exists() && builder.config.llvm_from_ci {' \
+          'if !src_path.exists() {'
+      substituteInPlace src/bootstrap/src/lib.rs \
+        --replace-fail \
+          'let mut metadata = t!(src.symlink_metadata(), format!("src = {}", src.display()));' \
+          'let Ok(mut metadata) = src.symlink_metadata() else { return; };'
     '';
   });
 
-  scxCross = scxCrossBase.extend (final: prev: {
-    rust = prev.rust // {
-      packages = prev.rust.packages // {
-        stable = prev.rust.packages.stable.overrideScope (sFinal: sPrev: {
-          rustc-unwrapped = rustcPatched;
-          rustc = sPrev.rustc.override { rustc-unwrapped = rustcPatched; };
-        });
+  scxCross = scxCrossBase.extend (
+    final: prev: {
+      rust = prev.rust // {
+        packages = prev.rust.packages // {
+          stable = prev.rust.packages.stable.overrideScope (
+            sFinal: sPrev: {
+              rustc-unwrapped = rustcPatched;
+              rustc = sPrev.rustc.override { rustc-unwrapped = rustcPatched; };
+            }
+          );
+        };
       };
-    };
-  });
+    }
+  );
 
   scxRustscheds = scxCross.scx.rustscheds.overrideAttrs (
     prevAttrs:
