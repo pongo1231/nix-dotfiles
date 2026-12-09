@@ -177,6 +177,10 @@ in
           patch = patch /linux/20261207_ip_tunnels_big_tcp.patch;
         }
         {
+          name = "md/raid5: grow stripe hash table with stripe cache";
+          patch = patch /linux/20261116_miroslav_cimerman_md_raid5_grow_stripe_hashtbl.patch;
+        }
+        {
           name = "security: Sashiko critical/high kernel fixes (2026-12-07)";
           patch = patch /linux/20261207_sashiko_security_series.patch;
         }
