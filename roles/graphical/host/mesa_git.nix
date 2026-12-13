@@ -26,6 +26,16 @@
         "virtio"
         "nouveau"
       ];
+
+      directx-headers = pkgs.directx-headers.overrideAttrs (old: {
+        version = "1.620.2";
+        src = pkgs.fetchFromGitHub {
+          owner = "microsoft";
+          repo = "DirectX-Headers";
+          rev = "v1.620.2";
+          hash = "sha256-o6FvnPSk+02/Q2Wwhmyc7y97A9OD03VEB+ybMV7jgS4=";
+        };
+      });
     }).overrideAttrs
       (prev: {
         version = "27.0-git";
@@ -34,8 +44,8 @@
           domain = "gitlab.freedesktop.org";
           owner = "mesa";
           repo = "mesa";
-          rev = "860402aaca821c8f5132a03769da4d25893e7a0f";
-          hash = "sha256-DQkc3QlWann0eBPNH+Xj4bdXZcwkUSlC4Qg1q3NO6yY=";
+          rev = "dbfb907dbf0dcc32f49434c7d4d1ba81876ad280";
+          hash = "sha256-h2aBEqp+fELYxxKUf0tCHhlRgAybAdSYDz3tSkLbM4M=";
         };
 
         venusProtocolSrc = pkgs.fetchFromGitLab {
