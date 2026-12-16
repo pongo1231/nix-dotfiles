@@ -74,12 +74,12 @@ in
                     in
                     {
                       inherit version;
-                      modDirVersion = "7.4.0-rc6";
+                      modDirVersion = "7.4.0-rc7";
                       src = pkgs.fetchFromGitHub {
                         owner = "torvalds";
                         repo = "linux";
-                        rev = "b83b037f934ea2bca81cc159e11e6814bb435ac7";
-                        hash = "sha256-NiAqV3x0yTEva32CXiC5MWKn51+JbrBCbo+hvuAxP3A=";
+                        rev = "f44a4fe50d4b32a2724e239ebdfacb150f0159a3";
+                        hash = "sha256-6BJB4/nuyOzaUzTk6626utturPD/LIG/t1Qu3PGlX7U=";
                       };
                     };
                 };
@@ -130,11 +130,15 @@ in
         }
         {
           name = "zstd: use x86 feature infrastructure for BMI2 dispatch";
-          patch = patch /linux/20260901_usama_arif_zstd_use_x86_feature_infrastructure_for_bmi2_dispatch.patch;
+          patch = patch /linux/v3_20260901_usama_arif_zstd_use_x86_feature_infrastructure_for_bmi2_dispatch.patch;
+        }
+        {
+          name = "zram: redesign zcomp and rework backends";
+          patch = patch /linux/v7_20261009_sergey_senozhatsky_zram_redesign_zcomp_and_rework_backends.patch;
         }
         {
           name = "lib/lz4: stop forking upstream LZ4, vendor it";
-          patch = patch /linux/v1_20260925_michal_wilczynski_lib_lz4_stop_forking_upstream_lz4_vendor_it.patch;
+          patch = patch /linux/v4_20260925_michal_wilczynski_lib_lz4_stop_forking_upstream_lz4_vendor_it.patch;
         }
         {
           name = "lib/zlib: update DEFLATE to zlib 1.2.3";
@@ -153,16 +157,16 @@ in
           patch = patch /linux/v4_20261015_kairui_song_mm_mglru_frequency_guided_promotion_and_flag_cleanup.patch;
         }
         {
-          name = "zram: redesign zcomp and rework backends (rebased)";
-          patch = patch /linux/20261009_sergey_senozhatsky_zram_redesign_zcomp_and_rework_backends_rebased.patch;
-        }
-        {
-          name = "zram: adapt LZ4 backends to opaque stream types";
-          patch = patch /linux/20261109_zram_lz4_opaque_compat.patch;
-        }
-        {
           name = "mm/zswap: batch the writeback IO";
           patch = patch /linux/20261007_alexandre_ghiti_mm_zswap_batch_the_writeback_io.patch;
+        }
+        {
+          name = "mm/zsmalloc: redesign object alloc API";
+          patch = patch /linux/20261111_sergey_senozhatsky_zsmalloc_redesign_object_alloc_api.patch;
+        }
+        {
+          name = "mm: zswap: batch entry freeing";
+          patch = patch /linux/20261211_yosry_ahmed_zswap_batch_entry_freeing.patch;
         }
         {
           name = "mm/vmalloc: keep drain_vmap_work off vmap metadata cache lines";
@@ -200,7 +204,7 @@ in
         }
         {
           name = "lib/crypto: x86/chacha: 16-block AVX-512";
-          patch = patch /linux/20261025_antonio_quartulli_chacha_16block_avx512.patch;
+          patch = patch /linux/v2_20261025_antonio_quartulli_chacha_16block_avx512.patch;
         }
         {
           name = "kernel build fixes for 7.4-rc4";
@@ -209,6 +213,10 @@ in
         {
           name = "amd_pmf: opt-in STT limit overrides";
           patch = patch /linux/20261204_amd_pmf_stt_override.patch;
+        }
+        {
+          name = "kbuild: speed up kernel builds (v8)";
+          patch = patch /linux/20261214_lorenzo_stoakes_kbuild_speedup_v8.patch;
         }
       ]
       ++ lib.optionals (pkgs.stdenv.hostPlatform.system == "x86_64-linux") [

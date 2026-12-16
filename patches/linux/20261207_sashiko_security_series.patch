@@ -1,6 +1,6 @@
-diff -r linux-rc6-src/Documentation/gpu/amdgpu/driver-misc.rst linux-sec/Documentation/gpu/amdgpu/driver-misc.rst
---- linux-rc6-src/Documentation/gpu/amdgpu/driver-misc.rst	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/Documentation/gpu/amdgpu/driver-misc.rst	2026-12-09 11:48:24.706694629 +0100
+diff -r linux-rc7-tree/Documentation/gpu/amdgpu/driver-misc.rst linux-sec-updated/Documentation/gpu/amdgpu/driver-misc.rst
+--- linux-rc7-tree/Documentation/gpu/amdgpu/driver-misc.rst	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/Documentation/gpu/amdgpu/driver-misc.rst	2026-12-16 14:12:34.831405842 +0100
 @@ -50,6 +50,12 @@
  .. kernel-doc:: drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
     :doc: board_info
@@ -14,9 +14,9 @@ diff -r linux-rc6-src/Documentation/gpu/amdgpu/driver-misc.rst linux-sec/Documen
  GPU Memory Usage Information
  ============================
  
-diff -r linux-rc6-src/drivers/bluetooth/btintel_pcie.c linux-sec/drivers/bluetooth/btintel_pcie.c
---- linux-rc6-src/drivers/bluetooth/btintel_pcie.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/bluetooth/btintel_pcie.c	2026-12-09 11:48:24.400150907 +0100
+diff -r linux-rc7-tree/drivers/bluetooth/btintel_pcie.c linux-sec-updated/drivers/bluetooth/btintel_pcie.c
+--- linux-rc7-tree/drivers/bluetooth/btintel_pcie.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/bluetooth/btintel_pcie.c	2026-12-16 14:12:34.832916641 +0100
 @@ -1924,6 +1924,7 @@
   */
  static void btintel_pcie_msix_gp0_handler(struct btintel_pcie_data *data)
@@ -101,9 +101,9 @@ diff -r linux-rc6-src/drivers/bluetooth/btintel_pcie.c linux-sec/drivers/bluetoo
  		return;
  	}
  
-diff -r linux-rc6-src/drivers/bluetooth/btintel_pcie.c.orig linux-sec/drivers/bluetooth/btintel_pcie.c.orig
---- linux-rc6-src/drivers/bluetooth/btintel_pcie.c.orig	1970-01-01 01:00:00.000000000 +0100
-+++ linux-sec/drivers/bluetooth/btintel_pcie.c.orig	2026-12-07 21:31:04.000000000 +0100
+diff -r linux-rc7-tree/drivers/bluetooth/btintel_pcie.c.orig linux-sec-updated/drivers/bluetooth/btintel_pcie.c.orig
+--- linux-rc7-tree/drivers/bluetooth/btintel_pcie.c.orig	1970-01-01 01:00:00.000000000 +0100
++++ linux-sec-updated/drivers/bluetooth/btintel_pcie.c.orig	2026-12-16 14:12:34.834499212 +0100
 @@ -0,0 +1,4444 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
@@ -4549,9 +4549,9 @@ diff -r linux-rc6-src/drivers/bluetooth/btintel_pcie.c.orig linux-sec/drivers/bl
 +MODULE_DESCRIPTION("Intel Bluetooth PCIe transport driver ver " VERSION);
 +MODULE_VERSION(VERSION);
 +MODULE_LICENSE("GPL");
-diff -r linux-rc6-src/drivers/bluetooth/btmtkuart.c linux-sec/drivers/bluetooth/btmtkuart.c
---- linux-rc6-src/drivers/bluetooth/btmtkuart.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/bluetooth/btmtkuart.c	2026-12-09 11:48:57.634686477 +0100
+diff -r linux-rc7-tree/drivers/bluetooth/btmtkuart.c linux-sec-updated/drivers/bluetooth/btmtkuart.c
+--- linux-rc7-tree/drivers/bluetooth/btmtkuart.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/bluetooth/btmtkuart.c	2026-12-16 14:12:34.835452677 +0100
 @@ -211,6 +211,7 @@
  {
  	struct btmtkuart_dev *bdev = hci_get_drvdata(hdev);
@@ -4569,9 +4569,9 @@ diff -r linux-rc6-src/drivers/bluetooth/btmtkuart.c linux-sec/drivers/bluetooth/
  		if (test_and_clear_bit(BTMTKUART_TX_WAIT_VND_EVT,
  				       &bdev->tx_state)) {
  			/* Barrier to sync with other CPUs */
-diff -r linux-rc6-src/drivers/bluetooth/btmtkuart.c.orig linux-sec/drivers/bluetooth/btmtkuart.c.orig
---- linux-rc6-src/drivers/bluetooth/btmtkuart.c.orig	1970-01-01 01:00:00.000000000 +0100
-+++ linux-sec/drivers/bluetooth/btmtkuart.c.orig	2026-12-07 21:31:04.000000000 +0100
+diff -r linux-rc7-tree/drivers/bluetooth/btmtkuart.c.orig linux-sec-updated/drivers/bluetooth/btmtkuart.c.orig
+--- linux-rc7-tree/drivers/bluetooth/btmtkuart.c.orig	1970-01-01 01:00:00.000000000 +0100
++++ linux-sec-updated/drivers/bluetooth/btmtkuart.c.orig	2026-12-16 14:12:34.835816371 +0100
 @@ -0,0 +1,1015 @@
 +// SPDX-License-Identifier: GPL-2.0
 +// Copyright (c) 2018 MediaTek Inc.
@@ -5588,9 +5588,9 @@ diff -r linux-rc6-src/drivers/bluetooth/btmtkuart.c.orig linux-sec/drivers/bluet
 +MODULE_DESCRIPTION("MediaTek Bluetooth Serial driver ver " VERSION);
 +MODULE_VERSION(VERSION);
 +MODULE_LICENSE("GPL");
-diff -r linux-rc6-src/drivers/bluetooth/hci_bcm.c linux-sec/drivers/bluetooth/hci_bcm.c
---- linux-rc6-src/drivers/bluetooth/hci_bcm.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/bluetooth/hci_bcm.c	2026-12-09 11:48:24.401944914 +0100
+diff -r linux-rc7-tree/drivers/bluetooth/hci_bcm.c linux-sec-updated/drivers/bluetooth/hci_bcm.c
+--- linux-rc7-tree/drivers/bluetooth/hci_bcm.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/bluetooth/hci_bcm.c	2026-12-16 14:12:34.836278991 +0100
 @@ -226,13 +226,16 @@
  }
  
@@ -5672,9 +5672,9 @@ diff -r linux-rc6-src/drivers/bluetooth/hci_bcm.c linux-sec/drivers/bluetooth/hc
  		bdev = bcm->dev;
  		pm_runtime_get_sync(bdev->dev);
  		/* Shall be resumed here */
-diff -r linux-rc6-src/drivers/bluetooth/hci_bcm.c.orig linux-sec/drivers/bluetooth/hci_bcm.c.orig
---- linux-rc6-src/drivers/bluetooth/hci_bcm.c.orig	1970-01-01 01:00:00.000000000 +0100
-+++ linux-sec/drivers/bluetooth/hci_bcm.c.orig	2026-12-07 21:31:04.000000000 +0100
+diff -r linux-rc7-tree/drivers/bluetooth/hci_bcm.c.orig linux-sec-updated/drivers/bluetooth/hci_bcm.c.orig
+--- linux-rc7-tree/drivers/bluetooth/hci_bcm.c.orig	1970-01-01 01:00:00.000000000 +0100
++++ linux-sec-updated/drivers/bluetooth/hci_bcm.c.orig	2026-12-16 14:12:34.836630773 +0100
 @@ -0,0 +1,1632 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
@@ -7308,9 +7308,9 @@ diff -r linux-rc6-src/drivers/bluetooth/hci_bcm.c.orig linux-sec/drivers/bluetoo
 +
 +	return hci_uart_unregister_proto(&bcm_proto);
 +}
-diff -r linux-rc6-src/drivers/bluetooth/hci_qca.c linux-sec/drivers/bluetooth/hci_qca.c
---- linux-rc6-src/drivers/bluetooth/hci_qca.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/bluetooth/hci_qca.c	2026-12-09 11:48:24.402805260 +0100
+diff -r linux-rc7-tree/drivers/bluetooth/hci_qca.c linux-sec-updated/drivers/bluetooth/hci_qca.c
+--- linux-rc7-tree/drivers/bluetooth/hci_qca.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/bluetooth/hci_qca.c	2026-12-16 14:12:34.837156062 +0100
 @@ -739,6 +739,8 @@
  	 */
  	timer_shutdown_sync(&qca->tx_idle_timer);
@@ -7320,9 +7320,9 @@ diff -r linux-rc6-src/drivers/bluetooth/hci_qca.c linux-sec/drivers/bluetooth/hc
  	destroy_workqueue(qca->workqueue);
  	qca->hu = NULL;
  
-diff -r linux-rc6-src/drivers/bluetooth/hci_qca.c.orig linux-sec/drivers/bluetooth/hci_qca.c.orig
---- linux-rc6-src/drivers/bluetooth/hci_qca.c.orig	1970-01-01 01:00:00.000000000 +0100
-+++ linux-sec/drivers/bluetooth/hci_qca.c.orig	2026-12-07 21:31:04.000000000 +0100
+diff -r linux-rc7-tree/drivers/bluetooth/hci_qca.c.orig linux-sec-updated/drivers/bluetooth/hci_qca.c.orig
+--- linux-rc7-tree/drivers/bluetooth/hci_qca.c.orig	1970-01-01 01:00:00.000000000 +0100
++++ linux-sec-updated/drivers/bluetooth/hci_qca.c.orig	2026-12-16 14:12:34.837593895 +0100
 @@ -0,0 +1,2890 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
@@ -10214,9 +10214,9 @@ diff -r linux-rc6-src/drivers/bluetooth/hci_qca.c.orig linux-sec/drivers/bluetoo
 +
 +	return hci_uart_unregister_proto(&qca_proto);
 +}
-diff -r linux-rc6-src/drivers/edac/altera_edac.c linux-sec/drivers/edac/altera_edac.c
---- linux-rc6-src/drivers/edac/altera_edac.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/edac/altera_edac.c	2026-12-09 11:48:24.483209641 +0100
+diff -r linux-rc7-tree/drivers/edac/altera_edac.c linux-sec-updated/drivers/edac/altera_edac.c
+--- linux-rc7-tree/drivers/edac/altera_edac.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/edac/altera_edac.c	2026-12-16 14:12:34.838309702 +0100
 @@ -672,8 +672,10 @@
  
  	if (!edac_debugfs_create_file("altr_trigger", S_IWUSR,
@@ -10292,9 +10292,9 @@ diff -r linux-rc6-src/drivers/edac/altera_edac.c linux-sec/drivers/edac/altera_e
  	of_node_put(np);
  	edac_printk(KERN_ERR, EDAC_DEVICE,
  		    "%s:Error setting up EDAC device: %d\n", ecc_name, rc);
-diff -r linux-rc6-src/drivers/edac/amd64_edac.c linux-sec/drivers/edac/amd64_edac.c
---- linux-rc6-src/drivers/edac/amd64_edac.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/edac/amd64_edac.c	2026-12-09 11:48:57.786685759 +0100
+diff -r linux-rc7-tree/drivers/edac/amd64_edac.c linux-sec-updated/drivers/edac/amd64_edac.c
+--- linux-rc7-tree/drivers/edac/amd64_edac.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/edac/amd64_edac.c	2026-12-16 14:12:34.839152328 +0100
 @@ -4042,8 +4042,10 @@
  		} else
  			amd64_warn("Forcing ECC on!\n");
@@ -10308,9 +10308,9 @@ diff -r linux-rc6-src/drivers/edac/amd64_edac.c linux-sec/drivers/edac/amd64_eda
  	}
  
  	ret = init_one_instance(pvt);
-diff -r linux-rc6-src/drivers/edac/amd64_edac.c.orig linux-sec/drivers/edac/amd64_edac.c.orig
---- linux-rc6-src/drivers/edac/amd64_edac.c.orig	1970-01-01 01:00:00.000000000 +0100
-+++ linux-sec/drivers/edac/amd64_edac.c.orig	2026-12-07 21:31:04.000000000 +0100
+diff -r linux-rc7-tree/drivers/edac/amd64_edac.c.orig linux-sec-updated/drivers/edac/amd64_edac.c.orig
+--- linux-rc7-tree/drivers/edac/amd64_edac.c.orig	1970-01-01 01:00:00.000000000 +0100
++++ linux-sec-updated/drivers/edac/amd64_edac.c.orig	2026-12-16 14:12:34.839916610 +0100
 @@ -0,0 +1,4238 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include <linux/ras.h>
@@ -14550,9 +14550,9 @@ diff -r linux-rc6-src/drivers/edac/amd64_edac.c.orig linux-sec/drivers/edac/amd6
 +
 +module_param(edac_op_state, int, 0444);
 +MODULE_PARM_DESC(edac_op_state, "EDAC Error Reporting state: 0=Poll,1=NMI");
-diff -r linux-rc6-src/drivers/edac/edac_pci.c linux-sec/drivers/edac/edac_pci.c
---- linux-rc6-src/drivers/edac/edac_pci.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/edac/edac_pci.c	2026-12-09 11:48:24.473762705 +0100
+diff -r linux-rc7-tree/drivers/edac/edac_pci.c linux-sec-updated/drivers/edac/edac_pci.c
+--- linux-rc7-tree/drivers/edac/edac_pci.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/edac/edac_pci.c	2026-12-16 14:12:34.840548114 +0100
 @@ -43,6 +43,7 @@
  	}
  
@@ -14561,9 +14561,9 @@ diff -r linux-rc6-src/drivers/edac/edac_pci.c linux-sec/drivers/edac/edac_pci.c
  
  	snprintf(pci->name, strlen(edac_pci_name) + 1, "%s", edac_pci_name);
  
-diff -r linux-rc6-src/drivers/edac/edac_pci.h linux-sec/drivers/edac/edac_pci.h
---- linux-rc6-src/drivers/edac/edac_pci.h	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/edac/edac_pci.h	2026-12-09 11:48:24.473971523 +0100
+diff -r linux-rc7-tree/drivers/edac/edac_pci.h linux-sec-updated/drivers/edac/edac_pci.h
+--- linux-rc7-tree/drivers/edac/edac_pci.h	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/edac/edac_pci.h	2026-12-16 14:12:34.840794438 +0100
 @@ -85,6 +85,7 @@
  	 * device this structure controls
  	 */
@@ -14581,9 +14581,9 @@ diff -r linux-rc6-src/drivers/edac/edac_pci.h linux-sec/drivers/edac/edac_pci.h
  /**
   * edac_pci_create_sysfs
   *	Create the controls/attributes for the specified EDAC PCI device
-diff -r linux-rc6-src/drivers/edac/edac_pci_sysfs.c linux-sec/drivers/edac/edac_pci_sysfs.c
---- linux-rc6-src/drivers/edac/edac_pci_sysfs.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/edac/edac_pci_sysfs.c	2026-12-09 11:48:24.478971313 +0100
+diff -r linux-rc7-tree/drivers/edac/edac_pci_sysfs.c linux-sec-updated/drivers/edac/edac_pci_sysfs.c
+--- linux-rc7-tree/drivers/edac/edac_pci_sysfs.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/edac/edac_pci_sysfs.c	2026-12-16 14:12:34.841071770 +0100
 @@ -81,8 +81,10 @@
  	pci = to_instance(kobj);
  
@@ -14693,9 +14693,9 @@ diff -r linux-rc6-src/drivers/edac/edac_pci_sysfs.c linux-sec/drivers/edac/edac_
  }
  
  /************************ PCI error handling *************************/
-diff -r linux-rc6-src/drivers/edac/ghes_edac.c linux-sec/drivers/edac/ghes_edac.c
---- linux-rc6-src/drivers/edac/ghes_edac.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/edac/ghes_edac.c	2026-12-09 11:48:24.468971733 +0100
+diff -r linux-rc7-tree/drivers/edac/ghes_edac.c linux-sec-updated/drivers/edac/ghes_edac.c
+--- linux-rc7-tree/drivers/edac/ghes_edac.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/edac/ghes_edac.c	2026-12-16 14:12:34.841421267 +0100
 @@ -354,7 +354,8 @@
  	if (mem_err->validation_bits & CPER_MEM_VALID_MODULE_HANDLE) {
  		struct dimm_info *dimm;
@@ -14706,9 +14706,9 @@ diff -r linux-rc6-src/drivers/edac/ghes_edac.c linux-sec/drivers/edac/ghes_edac.
  		dimm = find_dimm_by_handle(mci, mem_err->mem_dev_handle);
  		if (dimm) {
  			e->top_layer = dimm->idx;
-diff -r linux-rc6-src/drivers/edac/i10nm_base.c linux-sec/drivers/edac/i10nm_base.c
---- linux-rc6-src/drivers/edac/i10nm_base.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/edac/i10nm_base.c	2026-12-09 11:48:24.491113221 +0100
+diff -r linux-rc7-tree/drivers/edac/i10nm_base.c linux-sec-updated/drivers/edac/i10nm_base.c
+--- linux-rc7-tree/drivers/edac/i10nm_base.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/edac/i10nm_base.c	2026-12-16 14:12:34.841753833 +0100
 @@ -588,15 +588,9 @@
  	}
  }
@@ -14760,9 +14760,9 @@ diff -r linux-rc6-src/drivers/edac/i10nm_base.c linux-sec/drivers/edac/i10nm_bas
  	rc = i10nm_get_ddr_munits();
  
  	if (i10nm_get_hbm_munits() && rc)
-diff -r linux-rc6-src/drivers/edac/i82875p_edac.c linux-sec/drivers/edac/i82875p_edac.c
---- linux-rc6-src/drivers/edac/i82875p_edac.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/edac/i82875p_edac.c	2026-12-09 11:48:24.490671808 +0100
+diff -r linux-rc7-tree/drivers/edac/i82875p_edac.c linux-sec-updated/drivers/edac/i82875p_edac.c
+--- linux-rc7-tree/drivers/edac/i82875p_edac.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/edac/i82875p_edac.c	2026-12-16 14:12:34.842117778 +0100
 @@ -292,14 +292,13 @@
  
  		pci_bus_assign_resources(dev->bus);
@@ -14805,9 +14805,9 @@ diff -r linux-rc6-src/drivers/edac/i82875p_edac.c linux-sec/drivers/edac/i82875p
  	/* NOTE: the ovrfl proc entry and pci_dev are intentionally left */
  	return rc;
  }
-diff -r linux-rc6-src/drivers/edac/i82875p_edac.c.orig linux-sec/drivers/edac/i82875p_edac.c.orig
---- linux-rc6-src/drivers/edac/i82875p_edac.c.orig	1970-01-01 01:00:00.000000000 +0100
-+++ linux-sec/drivers/edac/i82875p_edac.c.orig	2026-12-07 21:31:04.000000000 +0100
+diff -r linux-rc7-tree/drivers/edac/i82875p_edac.c.orig linux-sec-updated/drivers/edac/i82875p_edac.c.orig
+--- linux-rc7-tree/drivers/edac/i82875p_edac.c.orig	1970-01-01 01:00:00.000000000 +0100
++++ linux-sec-updated/drivers/edac/i82875p_edac.c.orig	2026-12-16 14:12:34.842299319 +0100
 @@ -0,0 +1,599 @@
 +/*
 + * Intel D82875P Memory Controller kernel module
@@ -15408,9 +15408,9 @@ diff -r linux-rc6-src/drivers/edac/i82875p_edac.c.orig linux-sec/drivers/edac/i8
 +
 +module_param(edac_op_state, int, 0444);
 +MODULE_PARM_DESC(edac_op_state, "EDAC Error Reporting state: 0=Poll,1=NMI");
-diff -r linux-rc6-src/drivers/edac/thunderx_edac.c linux-sec/drivers/edac/thunderx_edac.c
---- linux-rc6-src/drivers/edac/thunderx_edac.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/edac/thunderx_edac.c	2026-12-09 11:48:24.481971187 +0100
+diff -r linux-rc7-tree/drivers/edac/thunderx_edac.c linux-sec-updated/drivers/edac/thunderx_edac.c
+--- linux-rc7-tree/drivers/edac/thunderx_edac.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/edac/thunderx_edac.c	2026-12-16 14:12:34.842623499 +0100
 @@ -42,17 +42,22 @@
  };
  
@@ -15593,9 +15593,9 @@ diff -r linux-rc6-src/drivers/edac/thunderx_edac.c linux-sec/drivers/edac/thunde
  	edac_debugfs_remove_recursive(l2c->debugfs);
  
  	edac_device_del_device(&pdev->dev);
-diff -r linux-rc6-src/drivers/edac/versalnet_edac.c linux-sec/drivers/edac/versalnet_edac.c
---- linux-rc6-src/drivers/edac/versalnet_edac.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/edac/versalnet_edac.c	2026-12-09 11:48:24.490240633 +0100
+diff -r linux-rc7-tree/drivers/edac/versalnet_edac.c linux-sec-updated/drivers/edac/versalnet_edac.c
+--- linux-rc7-tree/drivers/edac/versalnet_edac.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/edac/versalnet_edac.c	2026-12-16 14:12:34.843097812 +0100
 @@ -271,7 +271,8 @@
  					 union ecc_error_info pinf,
  					 int controller, int *error_data)
@@ -15745,9 +15745,9 @@ diff -r linux-rc6-src/drivers/edac/versalnet_edac.c linux-sec/drivers/edac/versa
  	rank = 1 << FIELD_GET(MC5_RANK_MASK, config);
  	dwidth = FIELD_GET(MC5_BUS_WIDTH_MASK, config);
  
-diff -r linux-rc6-src/drivers/firmware/efi/cper.c linux-sec/drivers/firmware/efi/cper.c
---- linux-rc6-src/drivers/firmware/efi/cper.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/firmware/efi/cper.c	2026-12-09 11:48:24.470971649 +0100
+diff -r linux-rc7-tree/drivers/firmware/efi/cper.c linux-sec-updated/drivers/firmware/efi/cper.c
+--- linux-rc7-tree/drivers/firmware/efi/cper.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/firmware/efi/cper.c	2026-12-16 14:12:34.843512091 +0100
 @@ -353,24 +353,21 @@
  }
  EXPORT_SYMBOL_GPL(cper_mem_err_location);
@@ -15798,10 +15798,10 @@ diff -r linux-rc6-src/drivers/firmware/efi/cper.c linux-sec/drivers/firmware/efi
  		printk("%s%s\n", pfx, rcd_decode_str);
  }
  
-diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu.h linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu.h
---- linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu.h	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu.h	2026-12-09 11:48:24.706961734 +0100
-@@ -1343,6 +1343,7 @@
+diff -r linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu.h linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu.h
+--- linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu.h	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu.h	2026-12-16 14:12:34.843936169 +0100
+@@ -1348,6 +1348,7 @@
  extern const struct attribute_group amdgpu_vram_mgr_attr_group;
  extern const struct attribute_group amdgpu_gtt_mgr_attr_group;
  extern const struct attribute_group amdgpu_flash_attr_group;
@@ -15809,10 +15809,10 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu.h linux-sec/drivers/gpu/
  
  void amdgpu_set_init_level(struct amdgpu_device *adev,
  			   enum amdgpu_init_lvl_id lvl);
-diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu.h.orig linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu.h.orig
---- linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu.h.orig	1970-01-01 01:00:00.000000000 +0100
-+++ linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu.h.orig	2026-12-07 21:31:04.000000000 +0100
-@@ -0,0 +1,1369 @@
+diff -r linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu.h.orig linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu.h.orig
+--- linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu.h.orig	1970-01-01 01:00:00.000000000 +0100
++++ linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu.h.orig	2026-12-16 02:35:29.000000000 +0100
+@@ -0,0 +1,1374 @@
 +/*
 + * Copyright 2008 Advanced Micro Devices, Inc.
 + * Copyright 2008 Red Hat Inc.
@@ -16404,6 +16404,11 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu.h.orig linux-sec/drivers
 +	bool in_link_reset;
 +	bool occurs_dpc;
 +	bool audio_suspended;
++	/*
++	 * Set when error_detected() took the reset lock and halted the device,
++	 * cleared when slot_reset() or resume() release the lock again.
++	 */
++	bool reset_prepared;
 +	struct pci_dev *swus;
 +	struct pci_saved_state *swus_pcistate;
 +	struct pci_saved_state *swds_pcistate;
@@ -17182,9 +17187,9 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu.h.orig linux-sec/drivers
 +uint64_t amdgpu_device_get_uid(struct amdgpu_uid *uid_info,
 +			       enum amdgpu_uid_type type, uint8_t inst);
 +#endif
-diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
---- linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c	2026-12-09 11:48:24.708961650 +0100
+diff -r linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+--- linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c	2026-12-16 14:12:34.845032071 +0100
 @@ -371,6 +371,23 @@
  
  static DEVICE_ATTR(board_info, 0444, amdgpu_device_get_board_info, NULL);
@@ -17225,9 +17230,9 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c linux-sec/drive
  /**
   * DOC: uma/carveout_options
   *
-diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c.orig linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c.orig
---- linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c.orig	1970-01-01 01:00:00.000000000 +0100
-+++ linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c.orig	2026-12-07 21:31:04.000000000 +0100
+diff -r linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c.orig linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c.orig
+--- linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c.orig	1970-01-01 01:00:00.000000000 +0100
++++ linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c.orig	2026-12-16 14:12:34.846030500 +0100
 @@ -0,0 +1,6917 @@
 +/*
 + * Copyright 2008 Advanced Micro Devices, Inc.
@@ -24146,10 +24151,10 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_device.c.orig linux-sec/
 +
 +	return uid_info->uid[type][inst];
 +}
-diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
---- linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c	2026-12-09 11:48:24.710961566 +0100
-@@ -3190,6 +3190,7 @@
+diff -r linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+--- linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c	2026-12-16 14:12:34.847553125 +0100
+@@ -3215,6 +3215,7 @@
  	&amdgpu_vram_mgr_attr_group,
  	&amdgpu_gtt_mgr_attr_group,
  	&amdgpu_flash_attr_group,
@@ -24157,10 +24162,10 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c linux-sec/drivers/
  	NULL,
  };
  
-diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig
---- linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig	1970-01-01 01:00:00.000000000 +0100
-+++ linux-sec/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig	2026-12-07 21:31:04.000000000 +0100
-@@ -0,0 +1,3272 @@
+diff -r linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig
+--- linux-rc7-tree/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig	1970-01-01 01:00:00.000000000 +0100
++++ linux-sec-updated/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig	2026-12-16 02:35:29.000000000 +0100
+@@ -0,0 +1,3297 @@
 +/*
 + * Copyright 2000 VA Linux Systems, Inc., Sunnyvale, California.
 + * All Rights Reserved.
@@ -26822,9 +26827,11 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig linux-sec/dri
 +		return 1;
 +
 +	/* if we will not support s3 or s2i for the device
-+	 *  then skip suspend
++	 *  then skip suspend, but not for hibernation: resources need to be
++	 *  evicted here, before the hibernation image is sized.
 +	 */
-+	if (!amdgpu_acpi_is_s0ix_active(adev) &&
++	if (!adev->in_s4 &&
++	    !amdgpu_acpi_is_s0ix_active(adev) &&
 +	    !amdgpu_acpi_is_s3_active(adev))
 +		return 1;
 +
@@ -26841,22 +26848,26 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig linux-sec/dri
 +	struct drm_device *drm_dev = dev_get_drvdata(dev);
 +	struct amdgpu_device *adev = drm_to_adev(drm_dev);
 +
++#if IS_ENABLED(CONFIG_SUSPEND)
++	/*
++	 * Don't allow going deep first time followed by s2idle the next time.
++	 * This needs to be checked before in_s0ix/in_s3 are decided, as
++	 * amdgpu_acpi_is_s3_active() is always true for a dGPU.
++	 */
++	if (adev->last_suspend_state != PM_SUSPEND_ON &&
++	    adev->last_suspend_state != pm_suspend_target_state) {
++		drm_err_once(drm_dev, "Unsupported suspend state %d\n",
++			     pm_suspend_target_state);
++		return -EINVAL;
++	}
++#endif
++
 +	if (amdgpu_acpi_is_s0ix_active(adev))
 +		adev->in_s0ix = true;
 +	else if (amdgpu_acpi_is_s3_active(adev))
 +		adev->in_s3 = true;
-+	if (!adev->in_s0ix && !adev->in_s3) {
-+#if IS_ENABLED(CONFIG_SUSPEND)
-+		/* don't allow going deep first time followed by s2idle the next time */
-+		if (adev->last_suspend_state != PM_SUSPEND_ON &&
-+		    adev->last_suspend_state != pm_suspend_target_state) {
-+			drm_err_once(drm_dev, "Unsupported suspend state %d\n",
-+				     pm_suspend_target_state);
-+			return -EINVAL;
-+		}
-+#endif
++	if (!adev->in_s0ix && !adev->in_s3)
 +		return 0;
-+	}
 +
 +#if IS_ENABLED(CONFIG_SUSPEND)
 +	/* cache the state last used for suspend */
@@ -27205,6 +27216,25 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig linux-sec/dri
 +	return drm_release(inode, filp);
 +}
 +
++long amdgpu_drm_ioctl(struct file *filp,
++		      unsigned int cmd, unsigned long arg)
++{
++	struct drm_file *file_priv = filp->private_data;
++	struct drm_device *dev;
++	long ret;
++
++	dev = file_priv->minor->dev;
++	ret = pm_runtime_get_sync(dev->dev);
++	if (ret < 0)
++		goto out;
++
++	ret = drm_ioctl(filp, cmd, arg);
++
++out:
++	pm_runtime_put_autosuspend(dev->dev);
++	return ret;
++}
++
 +static const struct dev_pm_ops amdgpu_pm_ops = {
 +	.prepare = pm_sleep_ptr(amdgpu_pmops_prepare),
 +	.complete = pm_sleep_ptr(amdgpu_pmops_complete),
@@ -27237,12 +27267,12 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig linux-sec/dri
 +	.open = drm_open,
 +	.flush = amdgpu_flush,
 +	.release = amdgpu_drm_release,
-+	.unlocked_ioctl = drm_ioctl,
++	.unlocked_ioctl = amdgpu_drm_ioctl,
 +	.mmap = drm_gem_mmap,
 +	.poll = drm_poll,
 +	.read = drm_read,
 +#ifdef CONFIG_COMPAT
-+	.compat_ioctl = drm_compat_ioctl,
++	.compat_ioctl = amdgpu_kms_compat_ioctl,
 +#endif
 +#ifdef CONFIG_PROC_FS
 +	.show_fdinfo = drm_show_fdinfo,
@@ -27433,9 +27463,9 @@ diff -r linux-rc6-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c.orig linux-sec/dri
 +MODULE_AUTHOR(DRIVER_AUTHOR);
 +MODULE_DESCRIPTION(DRIVER_DESC);
 +MODULE_LICENSE("GPL and additional rights");
-diff -r linux-rc6-src/drivers/mtd/nand/qpic_common.c linux-sec/drivers/mtd/nand/qpic_common.c
---- linux-rc6-src/drivers/mtd/nand/qpic_common.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/mtd/nand/qpic_common.c	2026-12-09 11:48:24.320977951 +0100
+diff -r linux-rc7-tree/drivers/mtd/nand/qpic_common.c linux-sec-updated/drivers/mtd/nand/qpic_common.c
+--- linux-rc7-tree/drivers/mtd/nand/qpic_common.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/mtd/nand/qpic_common.c	2026-12-16 14:12:34.849436358 +0100
 @@ -88,6 +88,7 @@
  
  	memset(&bam_txn->bam_positions, 0, sizeof(bam_txn->bam_positions));
@@ -27456,9 +27486,9 @@ diff -r linux-rc6-src/drivers/mtd/nand/qpic_common.c linux-sec/drivers/mtd/nand/
  	}
  
  	list_for_each_entry(desc, &nandc->desc_list, node)
-diff -r linux-rc6-src/drivers/mtd/nand/raw/fsmc_nand.c linux-sec/drivers/mtd/nand/raw/fsmc_nand.c
---- linux-rc6-src/drivers/mtd/nand/raw/fsmc_nand.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/mtd/nand/raw/fsmc_nand.c	2026-12-09 11:48:57.653686387 +0100
+diff -r linux-rc7-tree/drivers/mtd/nand/raw/fsmc_nand.c linux-sec-updated/drivers/mtd/nand/raw/fsmc_nand.c
+--- linux-rc7-tree/drivers/mtd/nand/raw/fsmc_nand.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/mtd/nand/raw/fsmc_nand.c	2026-12-16 14:12:34.850043781 +0100
 @@ -514,7 +514,9 @@
  		dma_dst = dma_addr;
  	}
@@ -27479,9 +27509,9 @@ diff -r linux-rc6-src/drivers/mtd/nand/raw/fsmc_nand.c linux-sec/drivers/mtd/nan
  		dev_err(host->dev, "wait_for_completion_timeout\n");
  		ret = -ETIMEDOUT;
  		goto unmap_dma;
-diff -r linux-rc6-src/drivers/mtd/nand/raw/fsmc_nand.c.orig linux-sec/drivers/mtd/nand/raw/fsmc_nand.c.orig
---- linux-rc6-src/drivers/mtd/nand/raw/fsmc_nand.c.orig	1970-01-01 01:00:00.000000000 +0100
-+++ linux-sec/drivers/mtd/nand/raw/fsmc_nand.c.orig	2026-12-07 21:31:04.000000000 +0100
+diff -r linux-rc7-tree/drivers/mtd/nand/raw/fsmc_nand.c.orig linux-sec-updated/drivers/mtd/nand/raw/fsmc_nand.c.orig
+--- linux-rc7-tree/drivers/mtd/nand/raw/fsmc_nand.c.orig	1970-01-01 01:00:00.000000000 +0100
++++ linux-sec-updated/drivers/mtd/nand/raw/fsmc_nand.c.orig	2026-12-16 14:12:34.850424518 +0100
 @@ -0,0 +1,1240 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
@@ -28723,9 +28753,9 @@ diff -r linux-rc6-src/drivers/mtd/nand/raw/fsmc_nand.c.orig linux-sec/drivers/mt
 +MODULE_LICENSE("GPL v2");
 +MODULE_AUTHOR("Vipin Kumar <vipin.kumar@st.com>, Ashish Priyadarshi");
 +MODULE_DESCRIPTION("NAND driver for SPEAr Platforms");
-diff -r linux-rc6-src/drivers/mtd/nand/raw/ingenic/jz4725b_bch.c linux-sec/drivers/mtd/nand/raw/ingenic/jz4725b_bch.c
---- linux-rc6-src/drivers/mtd/nand/raw/ingenic/jz4725b_bch.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/mtd/nand/raw/ingenic/jz4725b_bch.c	2026-12-09 11:48:24.311839289 +0100
+diff -r linux-rc7-tree/drivers/mtd/nand/raw/ingenic/jz4725b_bch.c linux-sec-updated/drivers/mtd/nand/raw/ingenic/jz4725b_bch.c
+--- linux-rc7-tree/drivers/mtd/nand/raw/ingenic/jz4725b_bch.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/mtd/nand/raw/ingenic/jz4725b_bch.c	2026-12-16 14:12:34.850872290 +0100
 @@ -255,13 +255,15 @@
  		if (i & 1) {
  			bit = (reg & BCH_BHERR_INDEX1_MASK) >> BCH_BHERR_INDEX1_SHIFT;
@@ -28743,9 +28773,9 @@ diff -r linux-rc6-src/drivers/mtd/nand/raw/ingenic/jz4725b_bch.c linux-sec/drive
  out:
  	jz4725b_bch_disable(bch);
  	mutex_unlock(&bch->lock);
-diff -r linux-rc6-src/drivers/mtd/nand/raw/ingenic/jz4740_ecc.c linux-sec/drivers/mtd/nand/raw/ingenic/jz4740_ecc.c
---- linux-rc6-src/drivers/mtd/nand/raw/ingenic/jz4740_ecc.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/mtd/nand/raw/ingenic/jz4740_ecc.c	2026-12-09 11:48:24.313095144 +0100
+diff -r linux-rc7-tree/drivers/mtd/nand/raw/ingenic/jz4740_ecc.c linux-sec-updated/drivers/mtd/nand/raw/ingenic/jz4740_ecc.c
+--- linux-rc7-tree/drivers/mtd/nand/raw/ingenic/jz4740_ecc.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/mtd/nand/raw/ingenic/jz4740_ecc.c	2026-12-16 14:12:34.851242647 +0100
 @@ -96,22 +96,26 @@
  	return 0;
  }
@@ -28788,9 +28818,9 @@ diff -r linux-rc6-src/drivers/mtd/nand/raw/ingenic/jz4740_ecc.c linux-sec/driver
  		}
  
  		return error_count;
-diff -r linux-rc6-src/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c linux-sec/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c
---- linux-rc6-src/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c	2026-12-09 11:48:24.329977573 +0100
+diff -r linux-rc7-tree/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c linux-sec-updated/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c
+--- linux-rc7-tree/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c	2026-12-16 14:12:34.851606111 +0100
 @@ -87,6 +87,7 @@
  	struct list_head node;
  	struct nand_chip chip;
@@ -28855,9 +28885,9 @@ diff -r linux-rc6-src/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c linu
  	nand_prog_page_end_op(chip);
  
  	oobpoi = mtd->oobsize - chip->ecc.total;
-diff -r linux-rc6-src/drivers/mtd/nand/raw/qcom_nandc.c linux-sec/drivers/mtd/nand/raw/qcom_nandc.c
---- linux-rc6-src/drivers/mtd/nand/raw/qcom_nandc.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/mtd/nand/raw/qcom_nandc.c	2026-12-09 11:48:24.318978036 +0100
+diff -r linux-rc7-tree/drivers/mtd/nand/raw/qcom_nandc.c linux-sec-updated/drivers/mtd/nand/raw/qcom_nandc.c
+--- linux-rc7-tree/drivers/mtd/nand/raw/qcom_nandc.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/mtd/nand/raw/qcom_nandc.c	2026-12-16 14:12:34.852132812 +0100
 @@ -373,16 +373,16 @@
  	}
  
@@ -28913,9 +28943,9 @@ diff -r linux-rc6-src/drivers/mtd/nand/raw/qcom_nandc.c linux-sec/drivers/mtd/na
  	return bad;
  }
  
-diff -r linux-rc6-src/drivers/mtd/nand/raw/sh_flctl.c linux-sec/drivers/mtd/nand/raw/sh_flctl.c
---- linux-rc6-src/drivers/mtd/nand/raw/sh_flctl.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/mtd/nand/raw/sh_flctl.c	2026-12-09 11:48:24.325536701 +0100
+diff -r linux-rc7-tree/drivers/mtd/nand/raw/sh_flctl.c linux-sec-updated/drivers/mtd/nand/raw/sh_flctl.c
+--- linux-rc7-tree/drivers/mtd/nand/raw/sh_flctl.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/mtd/nand/raw/sh_flctl.c	2026-12-16 14:12:34.852721931 +0100
 @@ -397,12 +397,19 @@
  
  	dma_dev = dmaengine_get_dma_device(chan);
@@ -28953,9 +28983,9 @@ diff -r linux-rc6-src/drivers/mtd/nand/raw/sh_flctl.c linux-sec/drivers/mtd/nand
  	}
  
  	time_left =
-diff -r linux-rc6-src/drivers/platform/x86/amd/pmc/mp2_stb.c linux-sec/drivers/platform/x86/amd/pmc/mp2_stb.c
---- linux-rc6-src/drivers/platform/x86/amd/pmc/mp2_stb.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/platform/x86/amd/pmc/mp2_stb.c	2026-12-09 11:48:24.551968246 +0100
+diff -r linux-rc7-tree/drivers/platform/x86/amd/pmc/mp2_stb.c linux-sec-updated/drivers/platform/x86/amd/pmc/mp2_stb.c
+--- linux-rc7-tree/drivers/platform/x86/amd/pmc/mp2_stb.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/platform/x86/amd/pmc/mp2_stb.c	2026-12-16 14:12:34.853198748 +0100
 @@ -213,11 +213,11 @@
  		if (mp2->mmio)
  			pci_clear_master(pdev);
@@ -28970,9 +29000,9 @@ diff -r linux-rc6-src/drivers/platform/x86/amd/pmc/mp2_stb.c linux-sec/drivers/p
  		dev->mp2 = NULL;
  	}
  }
-diff -r linux-rc6-src/drivers/platform/x86/amd/pmc/pmc.c linux-sec/drivers/platform/x86/amd/pmc/pmc.c
---- linux-rc6-src/drivers/platform/x86/amd/pmc/pmc.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/platform/x86/amd/pmc/pmc.c	2026-12-09 11:48:24.554968120 +0100
+diff -r linux-rc7-tree/drivers/platform/x86/amd/pmc/pmc.c linux-sec-updated/drivers/platform/x86/amd/pmc/pmc.c
+--- linux-rc7-tree/drivers/platform/x86/amd/pmc/pmc.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/platform/x86/amd/pmc/pmc.c	2026-12-16 14:12:34.853536052 +0100
 @@ -275,9 +275,16 @@
  	if (!dev->smu_virt_addr) {
  		u32 phys_addr_low, phys_addr_hi;
@@ -28992,9 +29022,9 @@ diff -r linux-rc6-src/drivers/platform/x86/amd/pmc/pmc.c linux-sec/drivers/platf
  		smu_phys_addr = ((u64)phys_addr_hi << 32 | phys_addr_low);
  
  		dev->smu_virt_addr = devm_ioremap(dev->dev, smu_phys_addr,
-diff -r linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c linux-sec/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c
---- linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c	2026-12-09 11:48:24.567996230 +0100
+diff -r linux-rc7-tree/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c linux-sec-updated/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c
+--- linux-rc7-tree/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c	2026-12-16 14:12:34.853945864 +0100
 @@ -38,15 +38,17 @@
  
  int hp_get_integer_from_buffer(u8 **buffer, u32 *buffer_size, u32 *integer)
@@ -29016,9 +29046,9 @@ diff -r linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c linux-sec/dri
  
  	return 0;
  }
-diff -r linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h linux-sec/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h
---- linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h	2026-12-09 11:48:24.556954494 +0100
+diff -r linux-rc7-tree/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h linux-sec-updated/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h
+--- linux-rc7-tree/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h	2026-12-16 14:12:34.854340196 +0100
 @@ -335,6 +335,8 @@
  			i = get_##type##_instance_id(kobj);		\
  			if (i >= 0)					\
@@ -29028,9 +29058,9 @@ diff -r linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h linux-sec/dri
  		}							\
  		if (!ret)						\
  			ret = hp_set_attribute(kobj->name, attr_value);	\
-diff -r linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c linux-sec/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c
---- linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c	2026-12-09 11:48:24.557965097 +0100
+diff -r linux-rc7-tree/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c linux-sec-updated/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c
+--- linux-rc7-tree/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c	2026-12-16 14:12:34.854663514 +0100
 @@ -103,6 +103,8 @@
  
  		if (id >= 0)
@@ -29040,9 +29070,9 @@ diff -r linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c 
  	}
  
  	if (!ret) {
-diff -r linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c linux-sec/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c
---- linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c	2026-12-09 11:48:24.559160711 +0100
+diff -r linux-rc7-tree/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c linux-sec-updated/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c
+--- linux-rc7-tree/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c	2026-12-16 14:12:34.855123449 +0100
 @@ -366,9 +366,9 @@
  
  int hp_populate_secure_platform_data(struct kobject *attr_name_kobj)
@@ -29067,9 +29097,9 @@ diff -r linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c lin
 +	bioscfg_drv.spm_data.attr_name_kobj = attr_name_kobj;
 +	return 0;
  }
-diff -r linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c linux-sec/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c
---- linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c	2026-12-09 11:48:24.567035639 +0100
+diff -r linux-rc7-tree/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c linux-sec-updated/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c
+--- linux-rc7-tree/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c	2026-12-16 14:12:34.855369532 +0100
 @@ -67,7 +67,7 @@
  	 * The show() api will not work if the audit logs ever go
  	 * beyond 4KB
@@ -29104,9 +29134,9 @@ diff -r linux-rc6-src/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c 
 -	return sysfs_create_group(attr_name_kobj, &sure_start_attr_group);
 +	return 0;
  }
-diff -r linux-rc6-src/drivers/platform/x86/lenovo/yogabook.c linux-sec/drivers/platform/x86/lenovo/yogabook.c
---- linux-rc6-src/drivers/platform/x86/lenovo/yogabook.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/platform/x86/lenovo/yogabook.c	2026-12-09 11:48:24.574110182 +0100
+diff -r linux-rc7-tree/drivers/platform/x86/lenovo/yogabook.c linux-sec-updated/drivers/platform/x86/lenovo/yogabook.c
+--- linux-rc7-tree/drivers/platform/x86/lenovo/yogabook.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/platform/x86/lenovo/yogabook.c	2026-12-16 14:12:34.855715493 +0100
 @@ -496,24 +496,22 @@
  	}
  	data->pen_touch_irq = r;
@@ -29150,9 +29180,9 @@ diff -r linux-rc6-src/drivers/platform/x86/lenovo/yogabook.c linux-sec/drivers/p
  	put_device(data->dig_dev);
  	put_device(data->kbd_dev);
  }
-diff -r linux-rc6-src/drivers/platform/x86/x86-android-tablets/core.c linux-sec/drivers/platform/x86/x86-android-tablets/core.c
---- linux-rc6-src/drivers/platform/x86/x86-android-tablets/core.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/platform/x86/x86-android-tablets/core.c	2026-12-09 11:48:24.574967280 +0100
+diff -r linux-rc7-tree/drivers/platform/x86/x86-android-tablets/core.c linux-sec-updated/drivers/platform/x86/x86-android-tablets/core.c
+--- linux-rc7-tree/drivers/platform/x86/x86-android-tablets/core.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/platform/x86/x86-android-tablets/core.c	2026-12-16 14:12:34.856066173 +0100
 @@ -224,11 +224,15 @@
  	}
  
@@ -29173,9 +29203,9 @@ diff -r linux-rc6-src/drivers/platform/x86/x86-android-tablets/core.c linux-sec/
  	return 0;
  }
  
-diff -r linux-rc6-src/drivers/platform/x86/x86-android-tablets/lenovo.c linux-sec/drivers/platform/x86/x86-android-tablets/lenovo.c
---- linux-rc6-src/drivers/platform/x86/x86-android-tablets/lenovo.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/platform/x86/x86-android-tablets/lenovo.c	2026-12-09 11:48:24.576967196 +0100
+diff -r linux-rc7-tree/drivers/platform/x86/x86-android-tablets/lenovo.c linux-sec-updated/drivers/platform/x86/x86-android-tablets/lenovo.c
+--- linux-rc7-tree/drivers/platform/x86/x86-android-tablets/lenovo.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/platform/x86/x86-android-tablets/lenovo.c	2026-12-16 14:12:34.856409449 +0100
 @@ -540,7 +540,7 @@
  	return 0;
  
@@ -29185,9 +29215,9 @@ diff -r linux-rc6-src/drivers/platform/x86/x86-android-tablets/lenovo.c linux-se
  err_unregister_mappings:
  	pinctrl_unregister_mappings(&lenovo_yoga_tab2_830_1050_codec_pinctrl_map);
  err_put_device:
-diff -r linux-rc6-src/drivers/tty/serial/8250/8250_core.c linux-sec/drivers/tty/serial/8250/8250_core.c
---- linux-rc6-src/drivers/tty/serial/8250/8250_core.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/tty/serial/8250/8250_core.c	2026-12-09 11:48:24.646964254 +0100
+diff -r linux-rc7-tree/drivers/tty/serial/8250/8250_core.c linux-sec-updated/drivers/tty/serial/8250/8250_core.c
+--- linux-rc7-tree/drivers/tty/serial/8250/8250_core.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/tty/serial/8250/8250_core.c	2026-12-16 14:12:34.856800044 +0100
 @@ -108,6 +108,8 @@
   */
  static void serial_do_unlink(struct irq_info *i, struct uart_8250_port *up)
@@ -29239,9 +29269,9 @@ diff -r linux-rc6-src/drivers/tty/serial/8250/8250_core.c linux-sec/drivers/tty/
  	if (serial8250_isa_devs) {
  		uart->port.flags &= ~UPF_BOOT_AUTOCONF;
  		uart->port.type = PORT_UNKNOWN;
-diff -r linux-rc6-src/drivers/tty/serial/arc_uart.c linux-sec/drivers/tty/serial/arc_uart.c
---- linux-rc6-src/drivers/tty/serial/arc_uart.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/tty/serial/arc_uart.c	2026-12-09 11:48:24.654606501 +0100
+diff -r linux-rc7-tree/drivers/tty/serial/arc_uart.c linux-sec-updated/drivers/tty/serial/arc_uart.c
+--- linux-rc7-tree/drivers/tty/serial/arc_uart.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/tty/serial/arc_uart.c	2026-12-16 14:12:34.857175320 +0100
 @@ -489,7 +489,7 @@
  	 * init yet. If so, defer the console setup to after the port.
  	 */
@@ -29310,9 +29340,9 @@ diff -r linux-rc6-src/drivers/tty/serial/arc_uart.c linux-sec/drivers/tty/serial
  	.driver = {
  		.name = DRIVER_NAME,
  		.of_match_table  = arc_uart_dt_ids,
-diff -r linux-rc6-src/drivers/tty/serial/fsl_lpuart.c linux-sec/drivers/tty/serial/fsl_lpuart.c
---- linux-rc6-src/drivers/tty/serial/fsl_lpuart.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/tty/serial/fsl_lpuart.c	2026-12-09 11:48:24.649731725 +0100
+diff -r linux-rc7-tree/drivers/tty/serial/fsl_lpuart.c linux-sec-updated/drivers/tty/serial/fsl_lpuart.c
+--- linux-rc7-tree/drivers/tty/serial/fsl_lpuart.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/tty/serial/fsl_lpuart.c	2026-12-16 14:12:34.857686812 +0100
 @@ -1934,10 +1934,14 @@
  		sport->lpuart_dma_tx_use = false;
  	}
@@ -29346,9 +29376,9 @@ diff -r linux-rc6-src/drivers/tty/serial/fsl_lpuart.c linux-sec/drivers/tty/seri
  
  	lpuart_disable_clks(sport);
  
-diff -r linux-rc6-src/drivers/tty/serial/ma35d1_serial.c linux-sec/drivers/tty/serial/ma35d1_serial.c
---- linux-rc6-src/drivers/tty/serial/ma35d1_serial.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/drivers/tty/serial/ma35d1_serial.c	2026-12-09 11:48:24.642087151 +0100
+diff -r linux-rc7-tree/drivers/tty/serial/ma35d1_serial.c linux-sec-updated/drivers/tty/serial/ma35d1_serial.c
+--- linux-rc7-tree/drivers/tty/serial/ma35d1_serial.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/drivers/tty/serial/ma35d1_serial.c	2026-12-16 14:12:34.857916531 +0100
 @@ -266,32 +266,31 @@
  		}
  
@@ -29434,9 +29464,9 @@ diff -r linux-rc6-src/drivers/tty/serial/ma35d1_serial.c linux-sec/drivers/tty/s
  
  	ret = platform_get_irq(pdev, 0);
  	if (ret < 0)
-diff -r linux-rc6-src/include/linux/cper.h linux-sec/include/linux/cper.h
---- linux-rc6-src/include/linux/cper.h	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/include/linux/cper.h	2026-12-09 11:48:24.473066151 +0100
+diff -r linux-rc7-tree/include/linux/cper.h linux-sec-updated/include/linux/cper.h
+--- linux-rc7-tree/include/linux/cper.h	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/include/linux/cper.h	2026-12-16 14:12:34.858814594 +0100
 @@ -600,7 +600,8 @@
  void cper_print_proc_ia(const char *pfx,
  			const struct cper_sec_proc_ia *proc);
@@ -29447,9 +29477,9 @@ diff -r linux-rc6-src/include/linux/cper.h linux-sec/include/linux/cper.h
  
  struct acpi_hest_generic_status;
  void cper_estatus_print(const char *pfx,
-diff -r linux-rc6-src/net/bluetooth/6lowpan.c linux-sec/net/bluetooth/6lowpan.c
---- linux-rc6-src/net/bluetooth/6lowpan.c	2026-12-07 21:31:04.000000000 +0100
-+++ linux-sec/net/bluetooth/6lowpan.c	2026-12-09 11:48:24.397209935 +0100
+diff -r linux-rc7-tree/net/bluetooth/6lowpan.c linux-sec-updated/net/bluetooth/6lowpan.c
+--- linux-rc7-tree/net/bluetooth/6lowpan.c	2026-12-16 02:35:29.000000000 +0100
++++ linux-sec-updated/net/bluetooth/6lowpan.c	2026-12-16 14:12:34.859227582 +0100
 @@ -221,6 +221,18 @@
  	return peer;
  }
