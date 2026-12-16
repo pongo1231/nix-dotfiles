@@ -44,8 +44,8 @@
           domain = "gitlab.freedesktop.org";
           owner = "mesa";
           repo = "mesa";
-          rev = "dbfb907dbf0dcc32f49434c7d4d1ba81876ad280";
-          hash = "sha256-h2aBEqp+fELYxxKUf0tCHhlRgAybAdSYDz3tSkLbM4M=";
+          rev = "8e67fb42c786170b5b9dad9b6fa7c82a22a932dc";
+          hash = "sha256-MQNuziz5+hv4c0fIc8JYaUf+XavsLz4jb7DmbrGMmTM=";
         };
 
         venusProtocolSrc = pkgs.fetchFromGitLab {
