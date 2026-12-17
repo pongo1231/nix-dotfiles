@@ -102,12 +102,6 @@ args:
 
     omp = {
       enable = lib.mkDefault true;
-      package = inputs.omp.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs (old: {
-        postPatch = (old.postPatch or "") + ''
-          substituteInPlace packages/coding-agent/src/modes/interactive/frame.tsx \
-            --replace-fail 'items: () => this.#barLive()?.bar?.(),' ""
-        '';
-      });
       settings = {
         startup = {
           quiet = true;
