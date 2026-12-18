@@ -48,7 +48,7 @@ withSecrets "pongo" { store = "zephyr.yaml"; } {
 
     kernelParams = [
       "rcu_nocbs=0-N"
-      "amdgpu.dcdebugmask=0x410"
+      #"amdgpu.dcdebugmask=0x410"
       "amd_pmf.stt_min_limit=30000"
       "amd_pmf.stt_skin_temp_disable=1"
     ];
