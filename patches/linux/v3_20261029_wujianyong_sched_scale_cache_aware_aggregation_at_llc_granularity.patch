@@ -1,0 +1,2253 @@
+--- a/arch/powerpc/mm/numa.c
++++ b/arch/powerpc/mm/numa.c
+@@ -25,6 +25,7 @@
+ #include <linux/seq_file.h>
+ #include <linux/uaccess.h>
+ #include <linux/slab.h>
++#include <linux/topology.h>
+ #include <asm/cputhreads.h>
+ #include <asm/sparsemem.h>
+ #include <asm/smp.h>
+@@ -350,7 +351,10 @@
+ 		if (!associativity)
+ 			return;
+ 
++		/* Keep cached node orders consistent with raw distance updates. */
++		sched_cache_numa_distance_update_begin();
+ 		initialize_form1_numa_distance(associativity);
++		sched_cache_numa_distance_update_end(true);
+ 		return;
+ 	}
+ 
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -2398,6 +2398,7 @@
+ 
+ struct sched_cache_group {
+ 	struct sched_cache_time __percpu *pcpu_sched;
++	unsigned long *node_epoch;
+ 	raw_spinlock_t lock;
+ 	unsigned long epoch;
+ 	u64 nr_running_avg;
+--- a/include/linux/sched/topology.h
++++ b/include/linux/sched/topology.h
+@@ -121,6 +121,13 @@
+ 	unsigned int llc_max;
+ 	unsigned int *llc_counts __counted_by_ptr(llc_max);
+ 	unsigned long llc_bytes;
++	/*
++	 * Scratch for the load balance affinity score, llc_max entries each.
++	 * Only the bottom sd owns them, like llc_counts above.
++	 */
++	int *affi_ids __counted_by_ptr(llc_max);
++	int *affi_weights __counted_by_ptr(llc_max);
++	struct cpumask *llc_stats_mask;
+ #endif
+ 
+ #ifdef CONFIG_SCHEDSTATS
+--- a/include/linux/topology.h
++++ b/include/linux/topology.h
+@@ -177,6 +177,17 @@
+ 
+ #endif	/* [!]CONFIG_HAVE_MEMORYLESS_NODES */
+ 
++#ifdef CONFIG_SCHED_CACHE
++void sched_cache_init_node_order(void);
++/* Sleepable pair bracketing runtime changes to raw node_distance() data. */
++void sched_cache_numa_distance_update_begin(void);
++void sched_cache_numa_distance_update_end(bool changed);
++#else
++static inline void sched_cache_init_node_order(void) { }
++static inline void sched_cache_numa_distance_update_begin(void) { }
++static inline void sched_cache_numa_distance_update_end(bool changed) { }
++#endif
++
+ #if defined(topology_die_id) && defined(topology_die_cpumask)
+ #define TOPOLOGY_DIE_SYSFS
+ #endif
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -8988,6 +8988,7 @@
+ void __init sched_init_smp(void)
+ {
+ 	sched_init_numa(NUMA_NO_NODE);
++	sched_cache_init_node_order();
+ 
+ 	prandom_init_once(&sched_rnd_state);
+ 
+--- a/kernel/sched/debug.c
++++ b/kernel/sched/debug.c
+@@ -9,7 +9,9 @@
+ #include <linux/debugfs.h>
+ #include <linux/nmi.h>
+ #include <linux/log2.h>
++#include <linux/sched/clock.h>
+ #include "sched.h"
++#include <linux/sched/debug.h>
+ 
+ 
+ /*
+@@ -1407,7 +1409,6 @@
+ }
+ #endif
+ 
+-
+ static void sched_show_numa(struct task_struct *p, struct seq_file *m)
+ {
+ #ifdef CONFIG_NUMA_BALANCING
+@@ -1425,6 +1426,30 @@
+ #endif /* CONFIG_NUMA_BALANCING */
+ }
+ 
++static void sched_show_cache(struct task_struct *p, struct seq_file *m)
++{
++#ifdef CONFIG_SCHED_CACHE
++	struct sched_cache_group *grp;
++	int sc_cpu, sc_llc, sc_node, pref_llc, pref_node;
++
++	guard(rcu)();
++	grp = rcu_dereference_all(p->sched_cache_grp);
++	if (!grp)
++		return;
++
++	sc_cpu = READ_ONCE(grp->cpu);
++	sc_llc  = (sc_cpu >= 0) ? per_cpu(sd_llc_id, sc_cpu) : -1;
++	sc_node = (sc_cpu >= 0) ? cpu_to_node(sc_cpu) : -1;
++	pref_llc  = READ_ONCE(p->preferred_llc);
++	pref_node = (pref_llc >= 0) ? llc_to_node(pref_llc) : -1;
++
++	SEQ_printf(m, "sc_stat_cpu=%d, sc_llc=%d, sc_node=%d\n",
++		   sc_cpu, sc_llc, sc_node);
++	SEQ_printf(m, "preferred_llc=%d, preferred_llc_node=%d\n",
++		   pref_llc, pref_node);
++#endif /* CONFIG_SCHED_CACHE */
++}
++
+ void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
+ 						  struct seq_file *m)
+ {
+@@ -1542,6 +1567,7 @@
+ 	}
+ 
+ 	sched_show_numa(p, m);
++	sched_show_cache(p, m);
+ }
+ 
+ void proc_sched_set_task(struct task_struct *p)
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -1645,6 +1645,8 @@
+ 	grp->next_scan = jiffies;
+ 	grp->nr_running_avg = 0;
+ 	grp->footprint = 0;
++	grp->node_epoch = kcalloc(num_possible_nodes(),
++				  sizeof(*grp->node_epoch), GFP_KERNEL);
+ 	refcount_set(&grp->refcnt, 1);
+ 	/*
+ 	 * The update to grp->pcpu_sched should not be reordered
+@@ -1678,6 +1680,7 @@
+ 
+ 	free_percpu(grp->pcpu_sched);
+ 	free_cpumask_var(grp->visited_cpus);
++	kfree(grp->node_epoch);
+ 	kfree(grp);
+ }
+ 
+@@ -1852,27 +1855,9 @@
+ 		return -1;
+ 
+ 	mm_sched_cpu = READ_ONCE(grp->cpu);
+-	if (mm_sched_cpu != -1) {
++	if (mm_sched_cpu != -1)
+ 		mm_sched_llc = llc_id(mm_sched_cpu);
+ 
+-#ifdef CONFIG_NUMA_BALANCING
+-		/*
+-		 * Don't assign preferred LLC if it
+-		 * conflicts with NUMA balancing.
+-		 * This can happen when sched_setnuma() gets
+-		 * called, however it is not much of an issue
+-		 * because we expect account_mm_sched() to get
+-		 * called fairly regularly -- at a higher rate
+-		 * than sched_setnuma() at least -- and thus the
+-		 * conflict only exists for a short period of time.
+-		 */
+-		if (static_branch_likely(&sched_numa_balancing) &&
+-		    p->numa_preferred_nid >= 0 &&
+-		    cpu_to_node(mm_sched_cpu) != p->numa_preferred_nid)
+-			mm_sched_llc = -1;
+-#endif
+-	}
+-
+ 	return mm_sched_llc;
+ }
+ 
+@@ -1883,7 +1868,9 @@
+ {
+ 	struct sched_cache_group *grp = rcu_dereference_all(p->sched_cache_grp);
+ 	struct sched_cache_time *pcpu_sched;
++	unsigned long *node_epoch;
+ 	int mm_sched_llc = -1;
++	int node, pref_nid = NUMA_NO_NODE;
+ 	unsigned long epoch;
+ 
+ 	if (!sched_cache_enabled())
+@@ -1916,6 +1903,13 @@
+ 			cpumask_set_cpu(cpu_of(rq), grp->visited_cpus);
+ 	}
+ 
++	node_epoch = grp->node_epoch;
++#ifdef CONFIG_NUMA_BALANCING
++	pref_nid = READ_ONCE(p->numa_preferred_nid);
++#endif
++	if (pref_nid != NUMA_NO_NODE && node_epoch)
++		node_epoch[pref_nid] = epoch;
++
+ 	/*
+ 	 * If this process hasn't hit task_cache_work() for a while invalidate
+ 	 * its preferred state.
+@@ -1925,6 +1919,16 @@
+ 	    exceed_llc_capacity(grp, cpu_of(rq))) {
+ 		if (READ_ONCE(grp->cpu) != -1)
+ 			WRITE_ONCE(grp->cpu, -1);
++
++		if (node_epoch)
++			memset(node_epoch, 0,
++				sizeof(*node_epoch) * num_possible_nodes());
++	} else if (node_epoch) {
++		for_each_node(node) {
++			if ((long)(epoch - READ_ONCE(node_epoch[node])) >
++			    llc_epoch_affinity_timeout)
++				WRITE_ONCE(node_epoch[node], 0);
++		}
+ 	}
+ 
+ 	mm_sched_llc = get_pref_llc(p, grp);
+@@ -1982,15 +1986,52 @@
+ 	*avg += div64_s64(diff, divisor);
+ }
+ 
++/*
++ * Accumulate the mm's occupancy over one LLC. Returns the sum over @span,
++ * stores the busiest CPU in @max_cpu and adds the CPUs running a thread of
++ * the group to @nr_running.
++ */
++static unsigned long scan_llc_occ(struct sched_cache_group *grp,
++				  const struct cpumask *span,
++				  int *max_cpu, int *nr_running)
++{
++	unsigned long occ, m_occ = 0, a_occ = 0;
++	struct task_struct *cur;
++	int i, m_cpu = -1;
++
++	for_each_cpu(i, span) {
++		occ = fraction_mm_sched(i, grp);
++		a_occ += occ;
++		if (occ > m_occ) {
++			m_occ = occ;
++			m_cpu = i;
++		}
++
++		/*
++		 * rcu_access_pointer() is used because the pointer is only
++		 * compared, never dereferenced.
++		 */
++		cur = rcu_dereference_all(cpu_rq(i)->curr);
++		if (cur && !(cur->flags & (PF_EXITING | PF_KTHREAD)) &&
++		    rcu_access_pointer(cur->sched_cache_grp) == grp)
++			(*nr_running)++;
++	}
++
++	*max_cpu = m_cpu;
++
++	return a_occ;
++}
++
+ static void task_cache_work(struct callback_head *work)
+ {
+ 	struct sched_cache_group *grp __free(sched_cache_group_put) = NULL;
+ 	cpumask_var_t cpus __free(free_cpumask_var) = CPUMASK_VAR_NULL;
+-	int cpu, m_a_cpu = -1, nr_running = 0, curr_cpu;
+ 	unsigned long next_scan, now = jiffies;
+-	struct task_struct *p = current, *cur;
+-	unsigned long curr_m_a_occ = 0;
+-	unsigned long m_a_occ = 0;
++	struct task_struct *p = current;
++	unsigned long m_a_n_occ = 0, curr_m_a_n_occ = 0, curr_m_a_occ = 0;
++	unsigned long pref_node_llc_occ = 0;
++	int cpu, m_a_n_cpu = -1, nr_running = 0, curr_cpu;
++	int pref_cpu, pref_node_llc_cpu = -1, new_cpu = -1;
+ 
+ 	WARN_ON_ONCE(work != &p->cache_work);
+ 
+@@ -2030,6 +2071,8 @@
+ 	if (!zalloc_cpumask_var(&cpus, GFP_KERNEL))
+ 		return;
+ 
++	pref_cpu = READ_ONCE(grp->cpu);
++
+ 	scoped_guard (cpus_read_lock) {
+ 		guard(rcu)();
+ 
+@@ -2041,74 +2084,120 @@
+ 		 */
+ 		cpumask_and(cpus, cpu_online_mask, grp->visited_cpus);
+ 
+-		for_each_cpu(cpu, cpus) {
+-			/* XXX sched_cluster_active */
+-			struct sched_domain *sd = rcu_dereference_all(per_cpu(sd_llc, cpu));
+-			unsigned long occ, m_occ = 0, a_occ = 0;
+-			int m_cpu = -1, i;
++		/*
++		 * Include recently used preferred NUMA nodes in the scan so
++		 * that the LLC scan scope does not depend on which task of
++		 * the group happens to perform the scan.
++		 */
++#ifdef CONFIG_NUMA_BALANCING
++		if (static_branch_likely(&sched_numa_balancing)) {
++			unsigned long *node_epoch = grp->node_epoch;
++			int pref_nid = READ_ONCE(p->numa_preferred_nid);
+ 
+-			if (!sd)
+-				continue;
++			if (pref_nid != NUMA_NO_NODE) {
++				if (node_epoch) {
++					int node;
+ 
+-			for_each_cpu_and(i, sched_domain_span(sd), cpus) {
+-				occ = fraction_mm_sched(i, grp);
+-				a_occ += occ;
+-				if (occ > m_occ) {
+-					m_occ = occ;
+-					m_cpu = i;
++					for_each_node(node) {
++						if (node == pref_nid)
++							continue;
++						if (node_epoch[node] > 0)
++							cpumask_or(cpus, cpus,
++								   cpumask_of_node(node));
++					}
+ 				}
++				cpumask_or(cpus, cpus, cpumask_of_node(pref_nid));
++				cpumask_and(cpus, cpus, cpu_online_mask);
++			}
++		}
++#endif
+ 
++		for_each_cpu(cpu, cpus) {
++			const struct cpumask *node_span =
++				cpumask_of_node(cpu_to_node(cpu));
++			unsigned long a_occ, a_n_occ = 0, m_llc_occ = 0;
++			int m_llc_cpu = -1, m_cpu, k, nr_llc = 0;
++
++			for_each_cpu_and(k, node_span, cpus) {
++				/* XXX sched_cluster_active */
++				struct sched_domain *sd =
++					rcu_dereference_all(per_cpu(sd_llc, k));
++
+ 				/*
+-				 * rcu_access_pointer() is used because the
+-				 * pointer is only compared, never dereferenced.
++				 * No sched domain, e.g. an isolated CPU: retire
++				 * the bit so the node is not walked again for it.
+ 				 */
+-				cur = rcu_dereference_all(cpu_rq(i)->curr);
+-				if (cur && !(cur->flags & (PF_EXITING | PF_KTHREAD)) &&
+-				    rcu_access_pointer(cur->sched_cache_grp) == grp)
+-					nr_running++;
++				if (!sd) {
++					__cpumask_clear_cpu(k, cpus);
++					continue;
++				}
++
++				a_occ = scan_llc_occ(grp, sched_domain_span(sd),
++						     &m_cpu, &nr_running);
++
++				cpumask_andnot(cpus, cpus, sched_domain_span(sd));
++				nr_llc++;
++				if (a_occ > m_llc_occ) {
++					m_llc_occ = a_occ;
++					m_llc_cpu = m_cpu;
++				}
++				if (pref_cpu >= 0 && llc_id(pref_cpu) == llc_id(k))
++					curr_m_a_occ = a_occ;
++				/* record for numa node */
++				a_n_occ += a_occ;
+ 			}
+ 
+ 			/*
+-			 * Compare the accumulated occupancy of each LLC. The
+-			 * reason for using accumulated occupancy rather than average
+-			 * per CPU occupancy is that it works better in asymmetric LLC
+-			 * scenarios.
+-			 * For example, if there are 2 threads in a 4CPU LLC and 3
+-			 * threads in an 8CPU LLC, it might be better to choose the one
+-			 * with 3 threads. However, this would not be the case if the
+-			 * occupancy is divided by the number of CPUs in an LLC (i.e.,
+-			 * if average per CPU occupancy is used).
+-			 * Besides, NUMA balancing fault statistics behave similarly:
+-			 * the total number of faults per node is compared rather than
+-			 * the average number of faults per CPU. This strategy is also
+-			 * followed here.
++			 * Nothing scanned for this node, none of its CPUs in the
++			 * mask is attached to a sched domain.
+ 			 */
+-			if (a_occ > m_a_occ) {
+-				m_a_occ = a_occ;
+-				m_a_cpu = m_cpu;
++			if (!nr_llc)
++				continue;
++
++			/*
++			 * Remember the busiest LLC of the node the preference
++			 * currently points at, as opposed to the LLC the
++			 * preference itself points at, so that the LLC level
++			 * decision can be taken once, after the whole scan.
++			 */
++			if (pref_cpu >= 0 && m_llc_cpu >= 0 &&
++			    cpu_to_node(pref_cpu) == cpu_to_node(m_llc_cpu)) {
++				pref_node_llc_occ = m_llc_occ;
++				pref_node_llc_cpu = m_llc_cpu;
+ 			}
+ 
+-			if (llc_id(cpu) == llc_id(READ_ONCE(grp->cpu)))
+-				curr_m_a_occ = a_occ;
++			if (a_n_occ > m_a_n_occ) {
++				m_a_n_occ = a_n_occ;
++				m_a_n_cpu = m_llc_cpu;
++			}
+ 
+-			cpumask_andnot(cpus, cpus, sched_domain_span(sd));
++			if (pref_cpu >= 0 &&
++			    cpu_to_node(cpu) == cpu_to_node(pref_cpu))
++				curr_m_a_n_occ = a_n_occ;
+ 		}
+ 	}
+ 
+-	if (m_a_occ > (2 * curr_m_a_occ)) {
+-		/*
+-		 * Avoid switching sched_cache_grp->cpu too fast.
+-		 * The reason to choose 2X is because:
+-		 * 1. It is better to keep the preferred LLC stable,
+-		 *    rather than changing it frequently and cause migrations
+-		 * 2. 2X means the new preferred LLC has at least 1 more
+-		 *    busy CPU than the old one(200% vs 100%, eg)
+-		 * 3. 2X is chosen based on test results, as it delivers
+-		 *    the optimal performance gain so far.
+-		 */
+-		WRITE_ONCE(grp->cpu, m_a_cpu);
+-	}
++	/*
++	 * Avoid switching sched_cache_grp->cpu too fast. The reason to choose
++	 * 2X is because:
++	 * 1. It is better to keep the preferred LLC stable, rather than
++	 *    changing it frequently and cause migrations
++	 * 2. 2X means the new preferred LLC has at least 1 more busy CPU than
++	 *    the old one(200% vs 100%, eg)
++	 * 3. 2X is chosen based on test results, as it delivers the optimal
++	 *    performance gain so far.
++	 *
++	 * Moving the preference to another node takes precedence over moving
++	 * it to another LLC of the node it already points at.
++	 */
++	if (m_a_n_occ > 2 * curr_m_a_n_occ)
++		new_cpu = m_a_n_cpu;
++	else if (pref_node_llc_cpu >= 0 && pref_node_llc_occ > 2 * curr_m_a_occ)
++		new_cpu = pref_node_llc_cpu;
+ 
++	if (new_cpu >= 0)
++		WRITE_ONCE(grp->cpu, new_cpu);
++
+ 	update_avg_scale(&grp->nr_running_avg, nr_running);
+ }
+ 
+@@ -10704,7 +10793,6 @@
+ #define LBF_SOME_PINNED	0x08
+ #define LBF_ACTIVE_LB	0x10
+ #define LBF_LLC_PINNED	0x20
+-#define LBF_ACTIVE_LB_LLC	0x40
+ 
+ struct lb_env {
+ 	struct sched_domain	*sd;
+@@ -10732,6 +10820,10 @@
+ 	enum fbq_type		fbq_type;
+ 	enum migration_type	migration_type;
+ 	struct list_head	tasks;
++#ifdef CONFIG_SCHED_CACHE
++	/* Aggregation tolerance sampled once per balance pass. */
++	unsigned int		tol;
++#endif
+ };
+ 
+ /*
+@@ -10866,7 +10958,7 @@
+  *
+  * (default: ~50%, tunable via debugfs)
+  */
+-static bool fits_llc_capacity(unsigned long util, unsigned long max)
++static bool fits_llc_capacity(unsigned long util, unsigned long max, bool inclusive)
+ {
+ 	u32 aggr_pct = llc_overaggr_pct;
+ 
+@@ -10877,6 +10969,9 @@
+ 	if (cpu_smt_num_threads == 1)
+ 		aggr_pct = (aggr_pct * 3 / 2);
+ 
++	if (inclusive)
++		return util * 100 <= max * aggr_pct;
++
+ 	return util * 100 < max * aggr_pct;
+ }
+ 
+@@ -10961,54 +11056,6 @@
+ 	mig_unrestricted	/* G: Don't restrict generic load balance migration */
+ };
+ 
+-/*
+- * Check if task can be moved from the source LLC to the
+- * destination LLC without breaking cache aware preferrence.
+- * src_cpu and dst_cpu are arbitrary CPUs within the source
+- * and destination LLCs, respectively.
+- */
+-static enum llc_mig can_migrate_llc(int src_cpu, int dst_cpu,
+-				    unsigned long tsk_util,
+-				    bool to_pref)
+-{
+-	unsigned long src_util, dst_util, src_cap, dst_cap;
+-
+-	if (!get_llc_stats(src_cpu, &src_util, &src_cap) ||
+-	    !get_llc_stats(dst_cpu, &dst_util, &dst_cap))
+-		return mig_unrestricted;
+-
+-	src_util = src_util < tsk_util ? 0 : src_util - tsk_util;
+-	dst_util = dst_util + tsk_util;
+-
+-	if (!fits_llc_capacity(dst_util, dst_cap) &&
+-	    !fits_llc_capacity(src_util, src_cap))
+-		return mig_unrestricted;
+-
+-	if (to_pref) {
+-		/*
+-		 * Don't migrate if we will get preferred LLC too
+-		 * heavily loaded and if the dest is much busier
+-		 * than the src, in which case migration will
+-		 * increase the imbalance too much.
+-		 */
+-		if (!fits_llc_capacity(dst_util, dst_cap) &&
+-		    util_greater(dst_util, src_util))
+-			return mig_forbid;
+-	} else {
+-		/*
+-		 * Don't migrate if we will leave preferred LLC
+-		 * too idle, or if this migration leads to the
+-		 * non-preferred LLC falls within sysctl_aggr_imb percent
+-		 * of preferred LLC, leading to migration again
+-		 * back to preferred LLC.
+-		 */
+-		if (fits_llc_capacity(src_util, src_cap) ||
+-		    !util_greater(src_util, dst_util))
+-			return mig_forbid;
+-	}
+-	return mig_llc;
+-}
+-
+ static inline bool task_misfits_asym_cpu(struct lb_env *env, struct task_struct *p)
+ {
+ 	/*
+@@ -11029,6 +11076,179 @@
+ 
+ static inline bool sched_asym(struct sched_domain *sd, int dst_cpu, int src_cpu);
+ 
++/* Accumulate a NUMA node's utilization and capacity at LLC granularity. */
++static bool get_node_stats(int node, unsigned long *util_out,
++			   unsigned long *cap_out, int *nr_llcs)
++{
++	unsigned long util = 0, cap = 0;
++	const struct cpumask *span;
++	int nr = 0;
++
++	if (!util_out || !cap_out || !nr_llcs)
++		return false;
++
++	for_each_llc_node_span(node, span) {
++		unsigned long util_tmp, cap_tmp;
++
++		if (!get_llc_stats(cpumask_first(span), &util_tmp, &cap_tmp))
++			return false;
++
++		util += util_tmp;
++		cap += cap_tmp;
++		nr++;
++	}
++
++	*util_out = util;
++	*cap_out = cap;
++	*nr_llcs = nr;
++
++	return true;
++}
++
++static enum llc_mig can_migrate_llcs(int src_cpu, int dst_cpu,
++				     struct task_struct *p, bool to_pref)
++{
++	unsigned long src_util, src_pre, src_cap, dst_util, dst_cap, dst_pre;
++	int target_node, src_node, dst_node, dst_distance;
++	int node, target_cpu = src_cpu, n_llc;
++	unsigned long tsk_util = 0;
++	bool got_src = false;
++
++	if (!get_llc_stats(src_cpu, &src_util, &src_cap) ||
++	    !get_llc_stats(dst_cpu, &dst_util, &dst_cap))
++		return mig_unrestricted;
++
++	if (p) {
++		struct sched_cache_group *grp =
++			rcu_dereference_all(p->sched_cache_grp);
++
++		if (grp)
++			target_cpu = READ_ONCE(grp->cpu);
++		target_cpu = target_cpu >= 0 ? target_cpu : src_cpu;
++
++		tsk_util = task_util(p);
++	}
++
++	/* Utilization of the destination LLC before the task moves in. */
++	dst_pre = dst_util;
++	src_pre = src_util;
++	src_util = src_util < tsk_util ? 0 : src_util - tsk_util;
++	dst_util = dst_util + tsk_util;
++
++	if (to_pref) {
++		if (fits_llc_capacity(dst_util, dst_cap, true))
++			return mig_llc;
++
++		if (util_greater(src_pre, dst_pre) &&
++		    src_util >= dst_util)
++			return mig_llc;
++
++		return mig_forbid;
++	}
++
++	src_node = cpu_to_node(src_cpu);
++	dst_node = cpu_to_node(dst_cpu);
++	target_node = cpu_to_node(target_cpu);
++	dst_distance = node_distance(target_node, dst_node);
++
++	/*
++	 * For moves away from the cache preferred node, examine the source,
++	 * intervening nodes and destination in the cached affinity order.
++	 */
++	for_each_affi_node(target_cpu, node) {
++		unsigned long nu = 0, nc = 0;
++
++		if (!got_src) {
++			if (node != src_node)
++				continue;
++			got_src = true;
++
++			if (src_node == dst_node) {
++				/* Leave the source LLC at or above the threshold. */
++				if (fits_llc_capacity(src_util, src_cap, false))
++					return mig_forbid;
++
++				if (util_greater(src_pre, dst_pre) &&
++				    src_util >= dst_util)
++					return mig_llc;
++
++				/* Nodes beyond the destination cannot veto this move. */
++				break;
++			}
++
++			/* Cross-node moves must leave the source node filled. */
++			if (get_node_stats(src_node, &nu, &nc, &n_llc) && n_llc) {
++				nu = nu < tsk_util ? 0 : nu - tsk_util;
++				if (fits_llc_capacity(nu, nc, false))
++					return mig_forbid;
++			}
++			continue;
++		}
++
++		if (node != dst_node) {
++			if (!get_node_stats(node, &nu, &nc, &n_llc) || !n_llc)
++				continue;
++
++			/*
++			 * Estimate average LLC headroom in intervening nodes.
++			 * Charge one task per LLC, or per pair of LLCs when
++			 * this node is closer to the target than the destination.
++			 */
++			if (node_distance(target_node, node) < dst_distance)
++				nu += DIV_ROUND_UP(n_llc, 2) * tsk_util;
++			else
++				nu += n_llc * tsk_util;
++
++			if (fits_llc_capacity(nu, nc, true))
++				return mig_forbid;
++			continue;
++		}
++
++		if (fits_llc_capacity(dst_util, dst_cap, true))
++			return mig_llc;
++
++		if (util_greater(src_pre, dst_pre) && src_util >= dst_util)
++			return mig_llc;
++
++		break;
++	}
++
++	return mig_unrestricted;
++}
++
++/* Decide whether the destination precedes the source in the affinity order. */
++static bool if_to_prefer(int src_cpu, int dst_cpu, int pref_llc)
++{
++	int src_rank, dst_rank, src_node, dst_node, pref_node;
++
++	if (pref_llc < 0)
++		return false;
++
++	src_node = cpu_to_node(src_cpu);
++	dst_node = cpu_to_node(dst_cpu);
++	pref_node = llc_to_node(pref_llc);
++	if (pref_node < 0)
++		return false;
++
++	if (src_node == dst_node) {
++		if (src_node == pref_node) {
++			src_rank = affi_llc_rank_of(pref_llc, llc_id(src_cpu),
++						 pref_node);
++			dst_rank = affi_llc_rank_of(pref_llc, llc_id(dst_cpu),
++						 pref_node);
++			if (src_rank < 0 || dst_rank < 0)
++				return false;
++			return src_rank > dst_rank;
++		}
++		/* Outside the cache preferred node, use ascending LLC IDs. */
++		return llc_id(src_cpu) > llc_id(dst_cpu);
++	}
++
++	src_rank = affi_node_rank_of(pref_node, src_node);
++	dst_rank = affi_node_rank_of(pref_node, dst_node);
++	return src_rank >= 0 && dst_rank >= 0 && src_rank > dst_rank;
++}
++
+ /*
+  * Check if task p can migrate from source LLC to
+  * destination LLC in terms of cache aware load balance.
+@@ -11065,71 +11285,65 @@
+ 		return mig_unrestricted;
+ 	}
+ 
+-	if (cpus_share_cache(dst_cpu, cpu))
+-		to_pref = true;
+-	else if (cpus_share_cache(src_cpu, cpu))
+-		to_pref = false;
+-	else
+-		return mig_unrestricted;
++	to_pref = if_to_prefer(src_cpu, dst_cpu, llc_id(cpu));
+ 
+-	return can_migrate_llc(src_cpu, dst_cpu,
+-			       task_util(p), to_pref);
++	return can_migrate_llcs(src_cpu, dst_cpu, p, to_pref);
+ }
+ 
+ /*
+  * Check if active load balance breaks LLC locality in
+  * terms of cache aware load balance. The load level and
+  * imbalance do not warrant breaking LLC preference per
+- * the can_migrate_llc() policy. Here, the benefit of
++ * the can_migrate_llcs() policy. Here, the benefit of
+  * LLC locality outweighs the power efficiency gained from
+  * migrating the only runnable task away.
+  */
+ static inline bool
+ alb_break_llc(struct lb_env *env)
+ {
++	int pref_llc = -1;
++	bool to_pref = false;
++
+ 	if (!sched_cache_enabled())
+ 		return false;
+ 
+ 	if (cpus_share_cache(env->src_cpu, env->dst_cpu))
+ 		return false;
++
+ 	/*
+-	 * All tasks prefer to stay on their current CPU.
+-	 * Do not pull a task from its preferred CPU if:
+-	 * 1. It is the only task running and does not exceed
+-	 *    imbalance allowance; OR
+-	 * 2. Migrating it away from its preferred LLC would violate
+-	 *    the cache-aware scheduling policy.
++	 * Migrating misfit tasks from current CPU
++	 * to CPU with a better fit.
++	 * Prioritize that over LLC preference.
+ 	 */
+-	if (env->src_rq->nr_pref_llc_running &&
+-	    env->src_rq->nr_pref_llc_running == env->src_rq->cfs.h_nr_runnable) {
+-		unsigned long util = 0;
++	if (env->migration_type == migrate_misfit)
++		return false;
++
++	/*
++	 * We need the preferred LLC to decide whether we can perform migration.
++	 * Therefore, we need to obtain task_struct, which is only meaningful
++	 * in the case that only one task on the rq.
++	 * For cases with more than one task on the rq, we need to check
++	 * this in can_migrate_task().
++	 */
++	if (env->src_rq->nr_running == 1) {
+ 		struct task_struct *cur;
++		struct sched_cache_group *grp;
+ 
+-		/*
+-		 * Migrating misfit tasks from current CPU
+-		 * to CPU with a better fit.
+-		 * Prioritize that over LLC preference.
+-		 */
+-		if (env->migration_type == migrate_misfit)
++		cur = rcu_dereference_all(env->src_rq->curr);
++		if (!cur || !cur->mm)
+ 			return false;
+ 
+-		if (env->src_rq->nr_running <= 1)
+-			return true;
++		if (cur->sched_class == &fair_sched_class) {
++			grp = rcu_dereference_all(cur->sched_cache_grp);
++			if (grp)
++				pref_llc = llc_id(READ_ONCE(grp->cpu));
++		}
+ 
+-		cur = rcu_dereference_all(env->src_rq->curr);
+-		/*
+-		 * Active balance only detaches CFS tasks, so a non-fair
+-		 * curr is never migrated. Ignore it and avoid using its
+-		 * state util in the misfit and LLC checks.
+-		 */
+-		if (cur && cur->sched_class != &fair_sched_class)
+-			cur = NULL;
+-		if (cur)
+-			util = task_util(cur);
++		to_pref = if_to_prefer(env->src_cpu, env->dst_cpu, pref_llc);
+ 
+ 		if (task_misfits_asym_cpu(env, cur) ||
+-		    can_migrate_llc(env->src_cpu, env->dst_cpu,
+-				    util, false) == mig_forbid)
++		    can_migrate_llcs(env->src_cpu, env->dst_cpu,
++				     cur, to_pref) == mig_forbid)
+ 			return true;
+ 	}
+ 
+@@ -11137,21 +11351,6 @@
+ }
+ 
+ /*
+- * Returns true if p's preferred LLC does not match the destination CPU
+- * under migrate_llc_task semantics. Passive LB passes migrate_llc_task
+- * in env->migration_type, while active LB carries LBF_ACTIVE_LB_LLC in
+- * env->flags to avoid overwriting env->migration_type.
+- */
+-static inline bool
+-migrate_llc_task_wrong_dst(struct task_struct *p, struct lb_env *env)
+-{
+-	return sched_cache_enabled() &&
+-	       (env->migration_type == migrate_llc_task ||
+-		env->flags & LBF_ACTIVE_LB_LLC) &&
+-	       READ_ONCE(p->preferred_llc) != llc_id(env->dst_cpu);
+-}
+-
+-/*
+  * Check if migrating task p from env->src_cpu to
+  * env->dst_cpu breaks LLC localiy.
+  */
+@@ -11174,14 +11373,6 @@
+ 	if (env->sd->nr_balance_failed >= env->sd->cache_nice_tries + 1)
+ 		return false;
+ 
+-	/*
+-	 * We know the env->src_cpu has some tasks prefer to
+-	 * run on env->dst_cpu, skip the tasks do not prefer
+-	 * env->dst_cpu, and find the one that prefers.
+-	 */
+-	if (migrate_llc_task_wrong_dst(p, env))
+-		return true;
+-
+ 	if (can_migrate_llc_task(env, p) != mig_forbid)
+ 		return false;
+ 
+@@ -11202,12 +11393,6 @@
+ }
+ 
+ static inline bool
+-migrate_llc_task_wrong_dst(struct task_struct *p, struct lb_env *env)
+-{
+-	return false;
+-}
+-
+-static inline bool
+ migrate_degrades_llc(struct task_struct *p, struct lb_env *env)
+ {
+ 	return false;
+@@ -11300,14 +11485,11 @@
+ 
+ 	/*
+ 	 * Aggressive migration if:
+-	 * 1) active balance
+-	 * 2) destination numa is preferred
++	 * 1) destination numa is preferred
++	 * 2) active balance
+ 	 * 3) task is cache cold, or
+ 	 * 4) too many balance attempts have failed.
+ 	 */
+-	if (env->flags & LBF_ACTIVE_LB)
+-		return !migrate_llc_task_wrong_dst(p, env);
+-
+ 	degrades = migrate_degrades_locality(p, env);
+ 	if (!degrades) {
+ 		/*
+@@ -11333,6 +11515,13 @@
+ 		hot = degrades > 0;
+ 	}
+ 
++	/*
++	 * Keep this after the cache-aware check so active balance respects its
++	 * migration veto when NUMA locality is neutral.
++	 */
++	if (env->flags & LBF_ACTIVE_LB)
++		return 1;
++
+ 	if (!hot || env->sd->nr_balance_failed > env->sd->cache_nice_tries) {
+ 		if (hot)
+ 			p->sched_task_hot = 1;
+@@ -11743,7 +11932,7 @@
+ 	unsigned int nr_preferred_running;
+ #endif
+ #ifdef CONFIG_SCHED_CACHE
+-	unsigned int nr_pref_dst_llc;
++	unsigned int affinity_score;	/* Affinity gain toward the destination */
+ #endif
+ };
+ 
+@@ -12209,8 +12398,8 @@
+ }
+ 
+ /*
+- * Do LLC balance on sched group that contains LLC, and have tasks preferring
+- * to run on LLC in idle dst_cpu.
++ * Consider cache-aware balancing for a group whose tasks would gain
++ * affinity by moving to the destination.
+  */
+ static inline bool llc_balance(struct lb_env *env, struct sg_lb_stats *sgs,
+ 			       struct sched_group *group)
+@@ -12246,9 +12435,9 @@
+ 	if (env->sd->nr_balance_failed >= env->sd->cache_nice_tries + 1)
+ 		return false;
+ 
+-	if (sgs->nr_pref_dst_llc &&
+-	    can_migrate_llc(cpumask_first(sched_group_span(group)),
+-			    env->dst_cpu, 0, true) == mig_llc)
++	if (sgs->affinity_score &&
++	    can_migrate_llcs(cpumask_first(sched_group_span(group)),
++			     env->dst_cpu, NULL, true) == mig_llc)
+ 		return true;
+ 
+ 	return false;
+@@ -12258,11 +12447,222 @@
+ 			       struct sg_lb_stats *busiest,
+ 			       struct sg_lb_stats *sgs)
+ {
++	/* Prefer the group with the greater affinity gain toward dst_cpu. */
++	return sgs->affinity_score > busiest->affinity_score;
++}
++
++/*
++ * Get preferred LLCs for which the destination precedes the source in
++ * that LLC's intra-node affinity order. For preferred LLCs outside the
++ * source/destination node, include them only when src_llc > dst_llc,
++ * following ascending LLC ID order within that node.
++ */
++static int get_affi_llcs(int src_llc, int dst_llc,
++			 int *affi_llcs, int llc_max)
++{
++	int j = 0, src_rank, dst_rank, cur_node, node, llc;
++
++	if (src_llc == dst_llc)
++		return 0;
++
++	cur_node = llc_to_node(src_llc);
++	if (cur_node != llc_to_node(dst_llc))
++		return 0;
++
++	for_each_node(node) {
++		for_each_llc_of_node(llc, node) {
++			if (llc >= llc_max)
++				continue;
++			if (node == cur_node) {
++				src_rank = affi_llc_rank_of(llc, src_llc, cur_node);
++				dst_rank = affi_llc_rank_of(llc, dst_llc, cur_node);
++				if (src_rank < 0 || dst_rank < 0)
++					continue;
++				if (src_rank > dst_rank)
++					affi_llcs[j++] = llc;
++			} else {
++				if (src_llc > dst_llc)
++					affi_llcs[j++] = llc;
++			}
++		}
++	}
++
++	return j;
++}
++
++static int get_affi_numas(int src_node, int dst_node, int *affi_nodes, int *affi, int max)
++{
++	int j = 0, src_dist, dst_dist, node;
++
++	for_each_node(node) {
++		if (j >= max)
++			break;
++		src_dist = node_distance(src_node, node);
++		dst_dist = node_distance(dst_node, node);
++		if (src_dist < 0 || dst_dist < 0)
++			continue;
++		if (src_dist == dst_dist) {
++			src_dist = affi_node_rank_of(node, src_node);
++			dst_dist = affi_node_rank_of(node, dst_node);
++			if (src_dist > dst_dist) {
++				affi[j] = 1;
++				affi_nodes[j++] = node;
++			}
++			continue;
++		}
++
++		if (src_dist > dst_dist) {
++			affi[j] = clamp(src_dist - dst_dist, 0, 1024);
++			affi_nodes[j++] = node;
++		}
++	}
++
++	return j;
++}
++
++static int calc_affinity_numa_score(struct sched_domain *sd, int src_cpu, int dst_cpu,
++			int *affi_node, int *affi, int *last_node, int *num, int llc_max)
++{
++	int llc, src_node, dst_node, tmp_node, score = 0, numa_count, node_max;
++
++	src_node = cpu_to_node(src_cpu);
++	dst_node = cpu_to_node(dst_cpu);
++	node_max = min_t(int, nr_node_ids, llc_max);
+ 	/*
+-	 * There are more tasks that want to run on dst_cpu's LLC.
++	 * The destination stays fixed during this source-rq scan. Reuse the
++	 * eligible node list and weights for consecutive source CPUs in the
++	 * same node; each rq's task counts are applied below.
+ 	 */
+-	return sgs->nr_pref_dst_llc > busiest->nr_pref_dst_llc;
++	if (src_node != *last_node) {
++		*last_node = src_node;
++		*num = get_affi_numas(src_node, dst_node, affi_node,
++				      affi, node_max);
++	}
++
++	for (int i = 0; i < *num; i++) {
++		if ((unsigned int)affi_node[i] < nr_node_ids) {
++			tmp_node = affi_node[i];
++			numa_count = 0;
++			for_each_llc_of_node(llc, tmp_node) {
++				if (llc >= sd->llc_max)
++					continue;
++				numa_count += sd->llc_counts[llc];
++			}
++			score += numa_count * affi[i];
++		}
++	}
++
++	return score;
+ }
++
++static int calc_affinity_llc_score(struct sched_domain *sd, struct sched_domain *sd_rq,
++			int src_cpu, int dst_cpu, int *affi_llc,
++			int *last_llc, int *num, int llc_max)
++{
++	int src_llc, dst_llc, score = 0;
++
++	if (sd->flags & (SD_NUMA | SD_SHARE_LLC))
++		return 0;
++
++	src_llc = llc_id(src_cpu);
++	dst_llc = llc_id(dst_cpu);
++
++	/*
++	 * The destination stays fixed during this source-rq scan. Reuse the
++	 * eligible LLC list for consecutive source CPUs in the same LLC;
++	 * each rq's task counts are applied below.
++	 */
++	if (src_llc != *last_llc) {
++		*last_llc = src_llc;
++		*num = get_affi_llcs(src_llc, dst_llc, affi_llc, llc_max);
++	}
++
++	for (int i = 0; i < *num; i++) {
++		if ((unsigned int)affi_llc[i] < llc_max)
++			score += sd_rq->llc_counts[affi_llc[i]];
++	}
++
++	return score;
++}
++
++/*
++ * Scratch arrays used while scoring rqs during load balancing. They live on
++ * the bottom sched_domain of the CPU running the balance, so they share the
++ * sched_domain lifetime and need neither a separate allocation nor any RCU
++ * handling of their own. Load balancing runs with preemption disabled, so
++ * this_rq() stays stable for a whole pass, and two CPUs balancing at the same
++ * time each get their own arrays.
++ */
++static void lb_affi_scratch(int **ids, int **weights, int *llc_max)
++{
++	struct sched_domain *sd = rcu_dereference_all(this_rq()->sd);
++
++	*ids = sd ? sd->affi_ids : NULL;
++	*weights = sd ? sd->affi_weights : NULL;
++	*llc_max = sd ? sd->llc_max : 0;
++}
++
++/*
++ * To locate a source sched group/rq during load balancing, we require
++ * a metric to evaluate the migration benefit of each rq. For cache-aware
++ * scheduling, the primary optimization target is affinity improvement.
++ *
++ * This implementation quantifies affinity gains for candidate group/rq by
++ * computing an affinity score for each rq.
++ *
++ * The score is calculated for a given source and destination. Domains
++ * with SD_NUMA use NUMA-node granularity. Non-NUMA domains spanning
++ * multiple LLCs within one node use LLC granularity. This includes a
++ * package domain on a single-node system with multiple LLCs, as well as
++ * a NODE domain on a multi-node system.
++ *
++ * A task's cache preferred node is the node containing its preferred LLC.
++ * At NUMA level, score the cache preferred nodes for which moving from
++ * source to destination improves affinity. If the raw distances differ,
++ * use the positive distance difference as the weight. If they tie, use
++ * the cache preferred node's fixed affinity order to decide whether the
++ * move is eligible, with a unit weight:
++ *
++ *   Di = node_distance(src_node, NUMAi)
++ *        - node_distance(dst_node, NUMAi)
++ *   Ai = clamp(Di, 0, 1024)                 if Di > 0
++ *      = 1                                  if Di == 0 and dst ranks
++ *                                           before src for NUMAi
++ *      = 0                                  otherwise
++ *   Rt_i = sum_j(rq->sd->llc_counts[j]), LLCj belongs to NUMAi
++ *   Wi = Rt_i * Ai
++ *   p  = sum_i(Wi)
++ *
++ * At LLC level, the source and destination LLCs are in the same node.
++ * For each preferred LLC in that node, add the source rq's task count if the
++ * destination precedes the source in its fixed LLC affinity order.
++ * For preferred LLCs outside that node, include their task counts only
++ * when src_llc > dst_llc, following ascending LLC ID order within the
++ * source/destination node. Each eligible task contributes a unit weight.
++ *
++ * @last_node and @num cache the affinity vector while candidate runqueues
++ * are scanned for one load-balance destination. The destination CPU must
++ * remain unchanged for the lifetime of the cache. The caller must
++ * initialize *@last_node to -1 and *@num to 0.
++ */
++static int
++calc_affinity_score(struct sched_domain *sd, struct rq *rq, int src_cpu,
++		    int dst_cpu, int *affi_nodes, int *affi, int *last_node,
++		    int *num, int llc_max)
++{
++	struct sched_domain *sd_rq = rcu_dereference_all(rq->sd);
++
++	if (!affi_nodes || !affi || !last_node ||
++			!num || !sd || !sd_rq || !llc_max)
++		return 0;
++
++	if (sd->flags & SD_NUMA)
++		return calc_affinity_numa_score(sd_rq, src_cpu, dst_cpu, affi_nodes,
++						affi, last_node, num, llc_max);
++
++	return calc_affinity_llc_score(sd, sd_rq, src_cpu, dst_cpu, affi_nodes,
++				       last_node, num, llc_max);
++}
+ #else
+ static inline void record_sg_llc_stats(struct lb_env *env, struct sg_lb_stats *sgs,
+ 				       struct sched_group *group)
+@@ -12299,7 +12699,13 @@
+ {
+ 	int i, nr_running, local_group, sd_flags = env->sd->flags;
+ 	bool balancing_at_rd = !env->sd->parent;
++#ifdef CONFIG_SCHED_CACHE
++	int last_node = -1, node_num = 0, llc_max;
++	int *cache_data, *affi;
+ 
++	lb_affi_scratch(&cache_data, &affi, &llc_max);
++#endif
++
+ 	memset(sgs, 0, sizeof(*sgs));
+ 
+ 	local_group = group == sds->local;
+@@ -12327,8 +12733,22 @@
+ 			dst_llc = llc_id(env->dst_cpu);
+ 			if (llc_id(i) != dst_llc) {
+ 				sd_tmp = rcu_dereference_all(rq->sd);
+-				if (sd_tmp && (unsigned int)dst_llc < sd_tmp->llc_max)
+-					sgs->nr_pref_dst_llc += sd_tmp->llc_counts[dst_llc];
++				if (sd_tmp && (unsigned int)dst_llc < sd_tmp->llc_max) {
++					/*
++					 * At tolerance 1, aggregation is limited to
++					 * workloads that fit in one LLC. Only count
++					 * tasks preferring dst_llc, rather than scoring
++					 * intermediate moves along the affinity order.
++					 * Migration checks still enforce LLC headroom.
++					 */
++					if (env->tol > 1)
++						sgs->affinity_score +=
++						calc_affinity_score(env->sd, rq, i, env->dst_cpu,
++								    cache_data, affi, &last_node,
++								    &node_num, llc_max);
++					else
++						sgs->affinity_score += sd_tmp->llc_counts[dst_llc];
++				}
+ 			}
+ 		}
+ #endif
+@@ -13396,9 +13816,9 @@
+ 	 * Try to move all excess tasks to a sibling domain of the busiest
+ 	 * group's child domain.
+ 	 */
+-	if (sds.prefer_sibling && local->group_type == group_has_spare &&
+-	    (busiest->group_type == group_llc_balance ||
+-	    sibling_imbalance(env, &sds, busiest, local) > 1))
++	if (local->group_type == group_has_spare &&
++	    ((busiest->group_type == group_llc_balance) || (sds.prefer_sibling &&
++	    sibling_imbalance(env, &sds, busiest, local) > 1)))
+ 		goto force_balance;
+ 
+ 	if (busiest->group_type != group_overloaded) {
+@@ -13457,12 +13877,29 @@
+ {
+ 	struct rq *busiest = NULL, *rq;
+ 	unsigned long busiest_util = 0, busiest_load = 0, busiest_capacity = 1;
+-	unsigned int __maybe_unused busiest_pref_llc = 0;
++	unsigned int __maybe_unused busiest_affinity_score = 0;
+ 	struct sched_domain __maybe_unused *sd_tmp;
+ 	unsigned int busiest_nr = 0;
+ 	int __maybe_unused dst_llc;
+ 	int i;
+ 
++#ifdef CONFIG_SCHED_CACHE
++	int last_node = -1, node_num = 0, llc_max;
++	int *cache_data, *affi;
++	unsigned long llc_util, llc_cap;
++	struct sched_domain *llc_sd, *sd_self;
++	struct rq *llc_busiest = NULL;
++	unsigned long llc_busiest_util = 0;
++	struct cpumask *llcs_cpumask = NULL;
++
++	lb_affi_scratch(&cache_data, &affi, &llc_max);
++	sd_self = rcu_dereference_all(this_rq()->sd);
++	if (sd_self)
++		llcs_cpumask = sd_self->llc_stats_mask;
++	if (llcs_cpumask)
++		cpumask_clear(llcs_cpumask);
++#endif
++
+ 	for_each_cpu_and(i, sched_group_span(group), env->cpus) {
+ 		unsigned long capacity, load, util;
+ 		unsigned int nr_running;
+@@ -13589,6 +14026,34 @@
+ 				busiest_nr = nr_running;
+ 				busiest = rq;
+ 			}
++#ifdef CONFIG_SCHED_CACHE
++			/*
++			 * When every eligible rq has at most one runnable task,
++			 * task-count comparisons select the first non-empty rq,
++			 * favoring lower-numbered CPUs regardless of LLC load.
++			 * This can leave LLC load uneven even when individual
++			 * runqueues have the same number of runnable tasks.
++			 *
++			 * Track an rq in the LLC with the highest utilization
++			 * during the same scan. Use it only if no eligible rq
++			 * has more than one runnable task, preserving task-count
++			 * priority while helping resolve LLC imbalance.
++			 */
++			if (busiest_nr < 2 &&
++				!(env->sd->flags & SD_SHARE_LLC) &&
++				nr_running == 1 && sched_cache_enabled() &&
++				llcs_cpumask && !cpumask_test_cpu(i, llcs_cpumask) &&
++				get_llc_stats(i, &llc_util, &llc_cap)) {
++				if (!llc_busiest || llc_util > llc_busiest_util) {
++					llc_busiest_util = llc_util;
++					llc_busiest = rq;
++				}
++				llc_sd = rcu_dereference_all(per_cpu(sd_llc, i));
++				if (llc_sd)
++					cpumask_or(llcs_cpumask, llcs_cpumask,
++						   sched_domain_span(llc_sd));
++			}
++#endif
+ 			break;
+ 
+ 		case migrate_misfit:
+@@ -13609,11 +14074,19 @@
+ 			dst_llc = llc_id(env->dst_cpu);
+ 
+ 			if (sd_tmp && (unsigned)dst_llc < sd_tmp->llc_max) {
+-				unsigned int this_pref_llc =
+-					sd_tmp->llc_counts[dst_llc];
++				unsigned int affinity_score;
+ 
+-				if (busiest_pref_llc < this_pref_llc) {
+-					busiest_pref_llc = this_pref_llc;
++				/* Use the same scoring policy as group selection. */
++				if (env->tol > 1)
++					affinity_score = calc_affinity_score(env->sd, rq,
++							    i, env->dst_cpu, cache_data,
++							    affi, &last_node,
++							    &node_num, llc_max);
++				else
++					affinity_score = sd_tmp->llc_counts[dst_llc];
++
++				if (busiest_affinity_score < affinity_score) {
++					busiest_affinity_score = affinity_score;
+ 					busiest = rq;
+ 				}
+ 			}
+@@ -13623,6 +14096,11 @@
+ 		}
+ 	}
+ 
++#ifdef CONFIG_SCHED_CACHE
++	if (busiest_nr == 1 && llc_busiest)
++		return llc_busiest;
++#endif
++
+ 	return busiest;
+ }
+ 
+@@ -13667,6 +14145,57 @@
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_SCHED_CACHE
++/*
++ * Cache-aware aggregation can trigger active balance via migrate_llc_task
++ * without waiting for nr_balance_failed. Spreading load via migrate_task
++ * normally waits for nr_balance_failed to exceed cache_nice_tries + 2.
++ * This can leave one LLC above the aggregation threshold while another
++ * LLC has room.
++ *
++ * Allow that spread when the source is above the aggregation threshold,
++ * the destination has room for one CPU's load, and the source leads by
++ * at least two CPUs' load. The gap prevents one migration from reversing
++ * their utilization ordering and immediately inviting a migration back.
++ * The task migration checks still decide whether the task may move.
++ */
++static inline bool llc_spread_active_balance(struct lb_env *env)
++{
++	unsigned long src_util, src_cap, dst_util, dst_cap;
++
++	if (!sched_cache_enabled())
++		return false;
++
++	if (env->migration_type != migrate_task)
++		return false;
++
++	if (cpus_share_cache(env->src_cpu, env->dst_cpu))
++		return false;
++
++	if (!get_llc_stats(env->src_cpu, &src_util, &src_cap) ||
++	    !get_llc_stats(env->dst_cpu, &dst_util, &dst_cap))
++		return false;
++
++	if (fits_llc_capacity(src_util, src_cap, true))
++		return false;
++
++	/*
++	 * Reserve room for one CPU's load at the destination. A two-CPU gap
++	 * keeps one migration from reversing the utilization ordering and
++	 * causing the task to ping-pong between LLCs.
++	 */
++	if (!fits_llc_capacity(dst_util + SCHED_CAPACITY_SCALE, dst_cap, true))
++		return false;
++
++	return util_greater(src_util, dst_util);
++}
++#else
++static inline bool llc_spread_active_balance(struct lb_env *env)
++{
++	return false;
++}
++#endif
++
+ static int need_active_balance(struct lb_env *env)
+ {
+ 	struct sched_domain *sd = env->sd;
+@@ -13680,6 +14209,9 @@
+ 	if (imbalanced_active_balance(env))
+ 		return 1;
+ 
++	if (llc_spread_active_balance(env))
++		return 1;
++
+ 	/*
+ 	 * The dst_cpu is idle and the src_cpu CPU has only 1 CFS task.
+ 	 * It's worth migrating the task if the src_cpu's capacity is reduced
+@@ -13701,21 +14233,7 @@
+ }
+ 
+ static int active_load_balance_cpu_stop(void *data);
+-static int active_load_balance_llc_cpu_stop(void *data);
+ 
+-/*
+- * migration_type is checked elsewhere to decide migration policy, so
+- * it shouldn't be repurposed just to flag an LLC-directed active
+- * balance across the stopper. Pick the callback here instead.
+- */
+-static inline cpu_stop_fn_t alb_stop_fn(struct lb_env *env)
+-{
+-	if (env->migration_type == migrate_llc_task)
+-		return active_load_balance_llc_cpu_stop;
+-
+-	return active_load_balance_cpu_stop;
+-}
+-
+ static int should_we_balance(struct lb_env *env)
+ {
+ 	struct cpumask *swb_cpus = this_cpu_cpumask_var_ptr(should_we_balance_tmpmask);
+@@ -13845,6 +14363,9 @@
+ 		.cpus		= cpus,
+ 		.fbq_type	= all,
+ 		.tasks		= LIST_HEAD_INIT(env.tasks),
++#ifdef CONFIG_SCHED_CACHE
++		.tol		= READ_ONCE(llc_aggr_tolerance),
++#endif
+ 	};
+ 	bool need_unlock = false;
+ 
+@@ -14060,7 +14581,7 @@
+ 	}
+ 	if (active_balance) {
+ 		stop_one_cpu_nowait(cpu_of(busiest),
+-				    alb_stop_fn(&env), busiest,
++				    active_load_balance_cpu_stop, busiest,
+ 				    &busiest->active_balance_work);
+ 	}
+ 	preempt_enable();
+@@ -14165,7 +14686,7 @@
+  * least 1 task to be running on each physical CPU where possible, and
+  * avoids physical / logical imbalances.
+  */
+-static int __active_load_balance_cpu_stop(void *data, unsigned int lb_flags)
++static int active_load_balance_cpu_stop(void *data)
+ {
+ 	struct rq *busiest_rq = data;
+ 	int busiest_cpu = cpu_of(busiest_rq);
+@@ -14215,7 +14736,7 @@
+ 			.src_cpu	= busiest_rq->cpu,
+ 			.src_rq		= busiest_rq,
+ 			.idle		= CPU_IDLE,
+-			.flags		= LBF_ACTIVE_LB | lb_flags,
++			.flags		= LBF_ACTIVE_LB,
+ 		};
+ 
+ 		schedstat_inc(sd->alb_count);
+@@ -14243,16 +14764,7 @@
+ 	return 0;
+ }
+ 
+-static int active_load_balance_cpu_stop(void *data)
+-{
+-	return __active_load_balance_cpu_stop(data, 0);
+-}
+ 
+-static int active_load_balance_llc_cpu_stop(void *data)
+-{
+-	return __active_load_balance_cpu_stop(data, LBF_ACTIVE_LB_LLC);
+-}
+-
+ /*
+  * Scale the max sched_balance_rq interval with the number of CPUs in the system.
+  * This trades load-balance latency on larger machines for less cross talk.
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -4309,7 +4309,104 @@
+ }
+ 
+ extern void sched_cache_active_set(void);
++extern int llc_to_node(int llc);
++extern int affi_llc_rank_of(int prefer_llc, int llc, int node);
+ 
++/*
++ * Lexicographic node affinity key. Keep the raw NUMA distance as the first
++ * component: it identifies the distance level without changing its order.
++ * tie_rank is used for tie-break if level equals.
++ */
++struct sched_cache_numa_key {
++	int level;
++	int tie_rank;
++};
++
++/* Both nodes must be valid */
++static inline struct sched_cache_numa_key
++sched_cache_numa_key(int node0, int node1, int tie_rank)
++{
++	return (struct sched_cache_numa_key) {
++		.level = node_distance(node0, node1),
++		.tie_rank = tie_rank,
++	};
++}
++
++static inline int
++sched_cache_numa_key_cmp(struct sched_cache_numa_key a,
++			 struct sched_cache_numa_key b)
++{
++	if (a.level != b.level)
++		return a.level < b.level ? -1 : 1;
++	if (a.tie_rank != b.tie_rank)
++		return a.tie_rank < b.tie_rank ? -1 : 1;
++	return 0;
++}
++
++struct llc_node_iter {
++	const int *llc;
++	int nr;
++	int index;
++};
++
++/* Walk the LLC IDs of a node in ascending order under one RCU snapshot. */
++extern struct llc_node_iter llc_node_iter_begin(int node);
++extern int llc_node_iter_next(struct llc_node_iter *iter);
++
++#define for_each_llc_of_node(llc, node)					\
++	scoped_guard(rcu)						\
++		for (struct llc_node_iter __ln_iter =			\
++			     llc_node_iter_begin(node);			\
++		     ((llc) = llc_node_iter_next(&__ln_iter)) >= 0;)
++
++struct llc_node_span_iter {
++	const int *llc;
++	const void *span;
++	int nr;
++	int index;
++};
++
++/* Hold RCU continuously from begin() through the final next() call. */
++extern struct llc_node_span_iter llc_node_span_begin(int node);
++extern const struct cpumask *llc_node_span_next(struct llc_node_span_iter *iter);
++
++/*
++ * Visit @node's LLC spans in ascending LLC ID order. Empty spans are skipped.
++ * The body must not sleep.
++ */
++#define for_each_llc_node_span(node, span)					\
++	scoped_guard(rcu)							\
++		for (struct llc_node_span_iter __ls_iter =			\
++			     llc_node_span_begin(node);			\
++		     ((span) = llc_node_span_next(&__ls_iter)) != NULL;)
++
++struct affi_node_order_iter {
++	const int *order;
++	int root;
++	int nr_nodes;
++	int index;
++};
++
++/* Hold RCU continuously from begin() through the last next() call. */
++extern struct affi_node_order_iter affi_node_order_begin(int cpu);
++extern int affi_node_order_next(struct affi_node_order_iter *iter);
++
++/*
++ * Walk possible nodes, local first, then by raw NUMA distance and triangular
++ * tie rank. Pin one immutable row under RCU for the entire walk. The body
++ * must not sleep; break and return release the scoped lock. If the cached
++ * order is unavailable, visit only the local node.
++ */
++#define for_each_affi_node(cpu, node)					\
++	scoped_guard(rcu)						\
++		for (struct affi_node_order_iter __sn_iter =		\
++			     affi_node_order_begin((cpu));		\
++		     ({ int __sn_node = affi_node_order_next(&__sn_iter); \
++			__sn_node >= 0 && ((node) = __sn_node, true); });)
++
++/* Node IDs in, zero-based rank out; -1 if unavailable or invalid. */
++extern int affi_node_rank_of(int prefer_node, int node);
++
+ #endif
+ 
+ void sched_domains_free_llc_id(int cpu);
+--- a/kernel/sched/topology.c
++++ b/kernel/sched/topology.c
+@@ -6,6 +6,7 @@
+ #include <linux/sched/isolation.h>
+ #include <linux/sched/clock.h>
+ #include <linux/bsearch.h>
++#include <linux/sort.h>
+ #include "sched.h"
+ 
+ DEFINE_MUTEX(sched_domains_mutex);
+@@ -655,6 +656,9 @@
+ #ifdef CONFIG_SCHED_CACHE
+ 	/* only the bottom sd has llc_counts array */
+ 	kfree(sd->llc_counts);
++	kfree(sd->affi_ids);
++	kfree(sd->affi_weights);
++	kfree(sd->llc_stats_mask);
+ #endif
+ 	kfree(sd);
+ }
+@@ -698,6 +702,51 @@
+ DEFINE_STATIC_KEY_FALSE(sched_asym_cpucapacity);
+ DEFINE_STATIC_KEY_FALSE(sched_cluster_active);
+ 
++#ifdef CONFIG_SCHED_CACHE
++/*
++ * LLC id to NUMA node map. The number of entries lives inside the
++ * RCU-protected allocation so that a reader bound-checks against the
++ * length of the very map it dereferenced. max_lid is updated by
++ * __sched_domains_alloc_llc_id() well before rebuild_llc_node_map()
++ * installs the matching map, so it must not be used as the bound.
++ */
++struct llc_node_map {
++	int nr_llc;
++	int nr_node;
++	int *rank;		/* [nr_llc]: ascending LLC ID rank within its node */
++	int *node_llc;		/* [nr_llc]: IDs grouped by node, in rank order */
++	int *offset;		/* [nr_llc]: triangular offsets, grouped by node */
++	int *inverse;		/* [nr_llc]: position of each offset */
++	int *node_count;	/* [nr_node]: number of LLCs in each node */
++	int *node_offset;	/* [nr_node]: start of each node's LLC/offset slice */
++	void *span;		/* cpumask_size() bytes per LLC ID */
++	/* One allocation contains node[] and all the arrays above. */
++	int node[];
++};
++
++/* The span array holds cpumask_size() bytes per LLC; never index it with []. */
++static inline struct cpumask *llc_span_at(const void *span, int llc)
++{
++	return (void *)span + (size_t)llc * cpumask_size();
++}
++
++static struct llc_node_map __rcu *llc_to_node_map;
++static void rebuild_llc_node_map(int size);
++
++struct affi_node_order_topology {
++	struct rcu_head rcu;
++	int size;
++	int nr_nodes;
++	int *rank;
++	int order[];
++};
++
++static struct affi_node_order_topology __rcu *affi_node_order;
++static DEFINE_MUTEX(affi_node_order_mutex);
++static bool affi_node_order_ready;
++
++#endif
++
+ static void update_top_cache_domain(int cpu)
+ {
+ 	struct sched_domain_shared *sds = NULL;
+@@ -813,10 +862,16 @@
+ 			sd->llc_counts = tmp->llc_counts;
+ 			sd->llc_max = tmp->llc_max;
+ 			sd->llc_bytes = tmp->llc_bytes;
++			sd->affi_ids = tmp->affi_ids;
++			sd->affi_weights = tmp->affi_weights;
++			sd->llc_stats_mask = tmp->llc_stats_mask;
+ 			/* make sure destroy_sched_domain() does not free it */
+ 			tmp->llc_counts = NULL;
+ 			tmp->llc_max = 0;
+ 			tmp->llc_bytes = 0;
++			tmp->affi_ids = NULL;
++			tmp->affi_weights = NULL;
++			tmp->llc_stats_mask = NULL;
+ #endif
+ 			/*
+ 			 * sched groups hold the flags of the child sched
+@@ -869,7 +924,375 @@
+ /* user wants cache aware scheduling [0 or 1] */
+ int sysctl_sched_cache_user = 1;
+ 
++int llc_to_node(int llc)
++{
++	struct llc_node_map *map;
++	int node = -1;
++
++	rcu_read_lock();
++	map = rcu_dereference(llc_to_node_map);
++	if (map && llc >= 0 && llc < map->nr_llc)
++		node = map->node[llc];
++	rcu_read_unlock();
++
++	return node;
++}
++
++/* Build one triangular permutation and its inverse for each node's LLCs. */
++static void build_llc_offsets(struct llc_node_map *map)
++{
++	int node;
++
++	for (node = 0; node < map->nr_node; node++) {
++		unsigned int mod = 1, pos = 0, i, index = 0;
++		int nr = map->node_count[node];
++		int base = map->node_offset[node];
++
++		if (!nr)
++			continue;
++		while (mod < nr)
++			mod <<= 1;
++		for (i = 0; i < mod; i++) {
++			if (pos < nr) {
++				map->offset[base + index] = pos;
++				map->inverse[base + pos] = index++;
++			}
++			pos = (pos + i + 1) & (mod - 1);
++		}
++	}
++}
++
++static void rebuild_llc_node_map(int size)
++{
++	struct llc_node_map *new_map, *old_map;
++	size_t entries, span_off;
++	int cpu, llc, node;
++
++	lockdep_assert_held(&sched_domains_mutex);
++	if (size <= 0)
++		goto fail;
++
++	entries = size_add(size_mul(size, 5), size_mul(nr_node_ids, 2));
++	span_off = struct_size(new_map, node, entries);
++	if (span_off == SIZE_MAX)
++		goto fail;
++	span_off = ALIGN(span_off, sizeof(unsigned long));
++	/* The spans grow with nr_llc * nr_cpu_ids; avoid high-order kmalloc. */
++	new_map = kvzalloc(size_add(span_off, size_mul(size, cpumask_size())),
++			   GFP_KERNEL);
++	if (!new_map)
++		goto fail;
++
++	new_map->nr_llc = size;
++	new_map->nr_node = nr_node_ids;
++	new_map->rank = new_map->node + size;
++	new_map->node_llc = new_map->rank + size;
++	new_map->offset = new_map->node_llc + size;
++	new_map->inverse = new_map->offset + size;
++	new_map->node_count = new_map->inverse + size;
++	new_map->node_offset = new_map->node_count + nr_node_ids;
++	new_map->span = (void *)new_map + span_off;
++	for (llc = 0; llc < size; llc++) {
++		new_map->node[llc] = NUMA_NO_NODE;
++		new_map->rank[llc] = -1;
++	}
++
++	/*
++	 * for_each_possible_cpu() revisits the same LLC non-consecutively
++	 * under SMT (each node's LLCs are walked once per thread), so
++	 * assign the node once by checking populated node entries, not by
++	 * comparing against the immediately preceding CPU's llc.
++	 */
++	for_each_possible_cpu(cpu) {
++		llc = per_cpu(sd_llc_id, cpu);
++		if (llc < 0 || llc >= size)
++			continue;
++		if (new_map->node[llc] < 0) {
++			node = cpu_to_node(cpu);
++			if (node < 0 || node >= new_map->nr_node ||
++			    !node_possible(node))
++				continue;
++			new_map->node[llc] = node;
++		}
++		/* CPUs detached from load-balanced domains keep their LLC IDs. */
++		if (cpu_rq(cpu)->rd != &def_root_domain)
++			cpumask_set_cpu(cpu, llc_span_at(new_map->span, llc));
++	}
++
++	/* Rank LLCs by ascending ID, independently of CPU enumeration order. */
++	for (llc = 0; llc < size; llc++) {
++		node = new_map->node[llc];
++		if (node >= 0)
++			new_map->rank[llc] = new_map->node_count[node]++;
++	}
++	for (node = 1; node < new_map->nr_node; node++)
++		new_map->node_offset[node] = new_map->node_offset[node - 1] +
++					     new_map->node_count[node - 1];
++	for (llc = 0; llc < size; llc++) {
++		node = new_map->node[llc];
++		if (node >= 0)
++			new_map->node_llc[new_map->node_offset[node] +
++					  new_map->rank[llc]] = llc;
++	}
++	build_llc_offsets(new_map);
++
++publish:
++	old_map = rcu_dereference_protected(llc_to_node_map,
++					    lockdep_is_held(&sched_domains_mutex));
++	rcu_assign_pointer(llc_to_node_map, new_map);
++	kfree_rcu_mightsleep(old_map);
++	return;
++
++fail:
++	new_map = NULL;
++	goto publish;
++}
++
++struct affi_node_candidate {
++	struct sched_cache_numa_key key;
++	int node;
++};
++
++static int affi_node_candidate_cmp(const void *a, const void *b)
++{
++	const struct affi_node_candidate *ca = a, *cb = b;
++
++	return sched_cache_numa_key_cmp(ca->key, cb->key);
++}
++
+ /*
++ * Build a root-relative tie-breaking order for equal-distance NUMA nodes.
++ * Sorting ties by node ID would make different roots consistently prefer
++ * low-ID nodes. Instead, use a permutation of cyclic offsets, shifted by
++ * each root's ordinal among possible nodes.
++ *
++ * Let N = nr_nodes and M be the smallest power of two >= N. Generate:
++ *
++ *   T(i) = i * (i + 1) / 2, i = 0, ..., M - 1
++ *   offset = T(i) % M
++ *
++ * These M residues form a permutation of [0, M). Keep only offsets < N,
++ * preserving their order, to obtain a permutation of [0, N). Using M
++ * rather than N avoids repeated or missing offsets when N is not a
++ * power of two.
++ *
++ * Store the inverse permutation: inverse[offset] is the position of
++ * that offset in the order. For root ordinal p and candidate ordinal q,
++ * the caller uses inverse[(q - p + N) % N] as the tie-breaking rank.
++ * Ordinals are consecutive and exclude holes in the node ID space.
++ *
++ * For N = 4, offsets are [0, 1, 3, 2], giving:
++ *
++ *   root 0: 0, 1, 3, 2
++ *   root 1: 1, 2, 0, 3
++ *   root 2: 2, 3, 1, 0
++ *   root 3: 3, 0, 2, 1
++ *
++ * Each ordinal occupies each position once across these shifted orders.
++ * Raw NUMA distance remains the primary sort key; this rank only breaks
++ * ties. Thus the final distance-sorted rows need not retain that balance.
++ */
++static void build_numa_tie_ranks(int *inverse, unsigned int nr_nodes)
++{
++	unsigned int mod = 1, pos = 0, i, rank = 0;
++
++	while (mod < nr_nodes)
++		mod <<= 1;
++	for (i = 0; i < mod; i++) {
++		if (pos < nr_nodes)
++			inverse[pos] = rank++;
++		pos = (pos + i + 1) & (mod - 1);
++	}
++}
++
++/* Possible nodes include CPU-less nodes and exclude node ID holes. */
++static void rebuild_node_order(void)
++{
++	struct affi_node_order_topology *topo = NULL, *old;
++	struct affi_node_candidate *cand;
++	int *tie_rank;
++	int size = nr_node_ids, nr_nodes = num_possible_nodes();
++	int root, node, i, k, root_ord = 0, node_ord, delta;
++	size_t order_entries = size_mul(size, nr_nodes);
++	size_t rank_entries = size_mul(size, size);
++	size_t entries = size_add(order_entries, rank_entries);
++
++	lockdep_assert_held(&affi_node_order_mutex);
++	if (!nr_nodes)
++		goto publish;
++
++	cand = kmalloc_array(nr_nodes, sizeof(*cand), GFP_KERNEL);
++	if (!cand)
++		goto publish;
++	tie_rank = kmalloc_array(nr_nodes, sizeof(*tie_rank), GFP_KERNEL);
++	if (!tie_rank) {
++		kfree(cand);
++		goto publish;
++	}
++	topo = kvzalloc(struct_size(topo, order, entries), GFP_KERNEL);
++	if (!topo) {
++		kfree(tie_rank);
++		kfree(cand);
++		goto publish;
++	}
++	build_numa_tie_ranks(tie_rank, nr_nodes);
++	topo->size = size;
++	topo->nr_nodes = nr_nodes;
++	/* Store both directions in one allocation and publish them together. */
++	topo->rank = topo->order + order_entries;
++	memset(topo->rank, -1, rank_entries * sizeof(*topo->rank));
++	for_each_node(root) {
++		int *row = topo->order + (size_t)root * nr_nodes;
++		int *rank = topo->rank + (size_t)root * size;
++
++		k = 0;
++		node_ord = 0;
++		for_each_node(node) {
++			/* Ordinals, rather than IDs, keep holes out of the cycle. */
++			delta = node_ord++ - root_ord;
++			if (delta < 0)
++				delta += nr_nodes;
++			if (node == root)
++				continue;
++			cand[k].node = node;
++			cand[k++].key = sched_cache_numa_key(root, node,
++							 tie_rank[delta]);
++		}
++		sort(cand, k, sizeof(*cand), affi_node_candidate_cmp, NULL);
++		/* Keep the local node first regardless of firmware distances. */
++		row[0] = root;
++		rank[root] = 0;
++		for (i = 0; i < k; i++) {
++			row[i + 1] = cand[i].node;
++			rank[row[i + 1]] = i + 1;
++		}
++		root_ord++;
++	}
++	kfree(tie_rank);
++	kfree(cand);
++
++publish:
++	/* On failure, new readers fall back to the local node, not stale rows. */
++	old = rcu_replace_pointer(affi_node_order, topo,
++				  lockdep_is_held(&affi_node_order_mutex));
++	kvfree_rcu(old, rcu);
++}
++
++/*
++ * Serialize runtime distance writes with construction of the cached rows.
++ * Architectures must hold this sleepable pair across their raw update.
++ * Readers continue to use an immutable old row until publication completes.
++ */
++void sched_cache_numa_distance_update_begin(void)
++{
++	mutex_lock(&affi_node_order_mutex);
++}
++
++void sched_cache_numa_distance_update_end(bool changed)
++{
++	lockdep_assert_held(&affi_node_order_mutex);
++	if (changed && affi_node_order_ready)
++		rebuild_node_order();
++	mutex_unlock(&affi_node_order_mutex);
++}
++
++void __init sched_cache_init_node_order(void)
++{
++	sched_cache_numa_distance_update_begin();
++	/* Include firmware updates made before scheduler initialization. */
++	affi_node_order_ready = true;
++	sched_cache_numa_distance_update_end(true);
++}
++
++struct affi_node_order_iter affi_node_order_begin(int cpu)
++{
++	struct affi_node_order_topology *topo;
++	struct affi_node_order_iter iter = { };
++
++	RCU_LOCKDEP_WARN(!rcu_read_lock_any_held(), "node order read without RCU");
++	if (cpu < 0 || cpu >= nr_cpu_ids || !cpu_possible(cpu))
++		return iter;
++
++	iter.root = cpu_to_node(cpu);
++	if (iter.root < 0 || iter.root >= nr_node_ids || !node_possible(iter.root))
++		return iter;
++
++	iter.nr_nodes = 1;
++	topo = rcu_dereference_all(affi_node_order);
++	if (topo && iter.root < topo->size) {
++		iter.nr_nodes = topo->nr_nodes;
++		iter.order = topo->order + (size_t)iter.root * iter.nr_nodes;
++	}
++	return iter;
++}
++
++int affi_node_order_next(struct affi_node_order_iter *iter)
++{
++	int idx = iter->index;
++
++	if (idx >= iter->nr_nodes)
++		return -1;
++	iter->index++;
++	return iter->order ? iter->order[idx] : iter->root;
++}
++
++/*
++ * Return @node's zero-based rank in @prefer_node's affinity order, with
++ * @prefer_node itself ranked first. Both arguments are node IDs, not CPUs.
++ * Return -1 for an unknown node or an unavailable ordering. Each query
++ * uses one RCU snapshot; separate queries may observe different versions.
++ */
++int affi_node_rank_of(int prefer_node, int node)
++{
++	struct affi_node_order_topology *topo;
++
++	if (prefer_node < 0 || node < 0)
++		return -1;
++
++	guard(rcu)();
++	topo = rcu_dereference(affi_node_order);
++	if (!topo || prefer_node >= topo->size || node >= topo->size)
++		return -1;
++
++	return topo->rank[(size_t)prefer_node * topo->size + node];
++}
++
++/*
++ * Return @llc's position in @prefer_llc's intra-node affinity order.
++ * The preferred LLC is first; the other positions follow the triangular
++ * offset permutation of the node-local LLC ranks.
++ *
++ * Mapping, ranks and counts come from the same RCU snapshot. Return -1
++ * if the topology is unavailable or either LLC does not belong to @node.
++ */
++int affi_llc_rank_of(int prefer_llc, int llc, int node)
++{
++	struct llc_node_map *map;
++	int delta, nr, base;
++
++	if (prefer_llc < 0 || llc < 0 || node < 0)
++		return -1;
++
++	guard(rcu)();
++	map = rcu_dereference(llc_to_node_map);
++	if (!map || prefer_llc >= map->nr_llc || llc >= map->nr_llc ||
++	    node >= map->nr_node || map->node[prefer_llc] != node ||
++	    map->node[llc] != node)
++		return -1;
++
++	nr = map->node_count[node];
++	if (!nr || map->rank[prefer_llc] < 0 || map->rank[llc] < 0 ||
++	    map->rank[prefer_llc] >= nr || map->rank[llc] >= nr)
++		return -1;
++
++	delta = map->rank[llc] - map->rank[prefer_llc];
++	if (delta < 0)
++		delta += nr;
++	base = map->node_offset[node];
++	return map->inverse[base + delta];
++}
++
++/*
+  * Get the effective LLC size in bytes that @cpu's bottom sched_domain
+  * can use. A CPU within a cpuset partition can only use a proportion
+  * of the physical LLC, scaled by the ratio of the partition's span
+@@ -906,6 +1329,8 @@
+ {
+ 	struct sched_domain *sd, *top_llc, *parent;
+ 	unsigned int *p;
++	int *p_ids, *p_w;
++	struct cpumask *stats_mask;
+ 	int i;
+ 
+ 	for_each_cpu(i, cpu_map) {
+@@ -915,8 +1340,20 @@
+ 
+ 		p = kcalloc_node(max_lid + 1, sizeof(unsigned int),
+ 				 GFP_KERNEL, cpu_to_node(i));
+-		if (!p)
++		/* Scratch for the load balance affinity score. */
++		p_ids = kcalloc_node(max_lid + 1, sizeof(int),
++				     GFP_KERNEL, cpu_to_node(i));
++		p_w = kcalloc_node(max_lid + 1, sizeof(int),
++				   GFP_KERNEL, cpu_to_node(i));
++		stats_mask = kmalloc_node(cpumask_size(), GFP_KERNEL,
++					 cpu_to_node(i));
++		if (!p || !p_ids || !p_w || !stats_mask) {
++			kfree(p);
++			kfree(p_ids);
++			kfree(p_w);
++			kfree(stats_mask);
+ 			goto err;
++		}
+ 
+ 		top_llc = sd;
+ 		/*
+@@ -932,9 +1369,15 @@
+ 			sd->llc_max = max_lid + 1;
+ 			sd->llc_counts = p;
+ 			sd->llc_bytes = get_effective_llc_bytes(i, top_llc);
++			sd->affi_ids = p_ids;
++			sd->affi_weights = p_w;
++			sd->llc_stats_mask = stats_mask;
+ 		} else {
+ 			/* avoid memory leak */
+ 			kfree(p);
++			kfree(p_ids);
++			kfree(p_w);
++			kfree(stats_mask);
+ 		}
+ 	}
+ 
+@@ -944,9 +1387,15 @@
+ 		sd = *per_cpu_ptr(d->sd, i);
+ 		if (sd) {
+ 			kfree(sd->llc_counts);
++			kfree(sd->affi_ids);
++			kfree(sd->affi_weights);
++			kfree(sd->llc_stats_mask);
+ 			sd->llc_counts = NULL;
+ 			sd->llc_max = 0;
+ 			sd->llc_bytes = 0;
++			sd->affi_ids = NULL;
++			sd->affi_weights = NULL;
++			sd->llc_stats_mask = NULL;
+ 		}
+ 	}
+ 
+@@ -2090,6 +2539,69 @@
+ 
+ #define llc_mask(cpu) arch_llc_mask(cpu)
+ 
++#ifdef CONFIG_SCHED_CACHE
++/* The iterator's LLC slice remains valid throughout the caller's RCU scope. */
++struct llc_node_iter llc_node_iter_begin(int node)
++{
++	struct llc_node_iter iter = {};
++	struct llc_node_map *map;
++
++	RCU_LOCKDEP_WARN(!rcu_read_lock_any_held(), "LLC walk without RCU");
++	map = rcu_dereference_all(llc_to_node_map);
++	if (!map || node < 0 || node >= map->nr_node)
++		return iter;
++
++	iter.nr = map->node_count[node];
++	iter.llc = map->node_llc + map->node_offset[node];
++	return iter;
++}
++
++int llc_node_iter_next(struct llc_node_iter *iter)
++{
++	if (iter->index >= iter->nr)
++		return -1;
++
++	return iter->llc[iter->index++];
++}
++
++/* The iterator's arrays remain valid throughout the caller's RCU scope. */
++struct llc_node_span_iter llc_node_span_begin(int node)
++{
++	struct llc_node_span_iter iter = {};
++	struct llc_node_map *map;
++	int base;
++
++	RCU_LOCKDEP_WARN(!rcu_read_lock_any_held(), "LLC span read without RCU");
++	map = rcu_dereference_all(llc_to_node_map);
++	if (!map || node < 0 || node >= map->nr_node)
++		return iter;
++
++	base = map->node_offset[node];
++	iter.nr = map->node_count[node];
++	iter.llc = map->node_llc + base;
++	iter.span = map->span;
++
++	return iter;
++}
++
++const struct cpumask *llc_node_span_next(struct llc_node_span_iter *iter)
++{
++	const struct cpumask *span;
++	int llc;
++
++	while (iter->index < iter->nr) {
++		llc = iter->llc[iter->index++];
++		span = llc_span_at(iter->span, llc);
++		if (cpumask_empty(span))
++			continue;
++
++		return span;
++	}
++
++	return NULL;
++}
++#endif /* CONFIG_SCHED_CACHE */
++
+ const struct cpumask *tl_pkg_mask(struct sched_domain_topology_level *tl, int cpu)
+ {
+ 	return cpu_node_mask(cpu);
+@@ -3052,7 +3564,8 @@
+ 	return lid;
+ }
+ 
+-static void __sched_domains_free_llc_id(int cpu)
++/* Return true if @cpu held an LLC ID, whether or not the ID is released. */
++static bool __sched_domains_free_llc_id(int cpu)
+ {
+ 	int i, lid, max;
+ 
+@@ -3060,14 +3573,14 @@
+ 
+ 	lid = per_cpu(sd_llc_id, cpu);
+ 	if (lid == -1 || lid >= nr_cpu_ids)
+-		return;
++		return false;
+ 
+ 	per_cpu(sd_llc_id, cpu) = -1;
+ 
+ 	for_each_cpu(i, llc_mask(cpu)) {
+ 		/* An online CPU owns the llc_id. */
+ 		if (per_cpu(sd_llc_id, i) == lid)
+-			return;
++			return true;
+ 	}
+ 
+ 	__cpumask_clear_cpu(lid, sched_domains_llc_id_allocmask);
+@@ -3076,12 +3589,19 @@
+ 	/* shrink max lid to save memory */
+ 	if (max < max_lid)
+ 		max_lid = max;
++	return true;
+ }
+ 
+ void sched_domains_free_llc_id(int cpu)
+ {
+ 	sched_domains_mutex_lock();
++#ifdef CONFIG_SCHED_CACHE
++	/* Drop @cpu from the LLC span even if another CPU still holds the ID. */
++	if (__sched_domains_free_llc_id(cpu))
++		rebuild_llc_node_map(max_lid + 1);
++#else
+ 	__sched_domains_free_llc_id(cpu);
++#endif
+ 	sched_domains_mutex_unlock();
+ }
+ 
+@@ -3229,6 +3749,11 @@
+ 	}
+ 	rcu_read_unlock();
+ 
++#ifdef CONFIG_SCHED_CACHE
++	/* LLC spans depend on the root domains just attached. */
++	rebuild_llc_node_map(max_lid + 1);
++#endif
++
+ 	if (has_asym)
+ 		static_branch_inc_cpuslocked(&sched_asym_cpucapacity);
+ 
+@@ -3356,6 +3881,11 @@
+ 	for_each_cpu(i, cpu_map)
+ 		cpu_attach_domain(NULL, &def_root_domain, i);
+ 	rcu_read_unlock();
++
++#ifdef CONFIG_SCHED_CACHE
++	/* Detaching CPUs must also remove them from the published LLC spans. */
++	rebuild_llc_node_map(max_lid + 1);
++#endif
+ }
+ 
+ /* handle null as "default" */

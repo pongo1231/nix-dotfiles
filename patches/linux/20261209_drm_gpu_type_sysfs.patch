@@ -1,0 +1,199 @@
+diff --git a/Documentation/ABI/testing/sysfs-class-drm b/Documentation/ABI/testing/sysfs-class-drm
+index d23fed5e29a74..fc28b32357293 100644
+--- a/Documentation/ABI/testing/sysfs-class-drm
++++ b/Documentation/ABI/testing/sysfs-class-drm
+@@ -6,3 +6,12 @@ Description:
+ 		used to display the boot sequence.  If a display connected to
+ 		the device was used to display the boot sequence the file will
+ 		be present and contain "1".
++
++What:		/sys/class/drm/.../gpu_type
++Date:		December 2026
++Contact:	Linux DRI developers <dri-devel@vger.kernel.org>
++Description:
++		This file indicates whether the device is an integrated or a
++		discrete GPU.  It contains "integrated" or "discrete".  The
++		file is not present if the driver does not report the GPU
++		type.
+diff --git a/drivers/gpu/drm/drm_sysfs.c b/drivers/gpu/drm/drm_sysfs.c
+index 7b16d32b6ff65..5307c251981ba 100644
+--- a/drivers/gpu/drm/drm_sysfs.c
++++ b/drivers/gpu/drm/drm_sysfs.c
+@@ -543,8 +543,46 @@ static const struct attribute_group display_attr_group = {
+ 	.is_visible = boot_display_visible,
+ };
+ 
++static ssize_t gpu_type_show(struct device *dev, struct device_attribute *attr,
++			     char *buf)
++{
++	struct drm_minor *minor = dev_get_drvdata(dev);
++
++	switch (minor->dev->gpu_type) {
++	case DRM_GPU_INTEGRATED:
++		return sysfs_emit(buf, "integrated\n");
++	case DRM_GPU_DISCRETE:
++		return sysfs_emit(buf, "discrete\n");
++	default:
++		return -ENODEV;
++	}
++}
++static DEVICE_ATTR_RO(gpu_type);
++
++static struct attribute *gpu_type_attrs[] = {
++	&dev_attr_gpu_type.attr,
++	NULL
++};
++
++static umode_t gpu_type_visible(struct kobject *kobj, struct attribute *a,
++				int n)
++{
++	struct drm_minor *minor = dev_get_drvdata(kobj_to_dev(kobj));
++
++	if (minor->dev->gpu_type == DRM_GPU_UNKNOWN)
++		return 0;
++
++	return a->mode;
++}
++
++static const struct attribute_group gpu_type_attr_group = {
++	.attrs = gpu_type_attrs,
++	.is_visible = gpu_type_visible,
++};
++
+ static const struct attribute_group *card_dev_groups[] = {
+ 	&display_attr_group,
++	&gpu_type_attr_group,
+ 	NULL
+ };
+ 
+diff --git a/include/drm/drm_device.h b/include/drm/drm_device.h
+index 75f030d027ee4..bae2acfd51d4f 100644
+--- a/include/drm/drm_device.h
++++ b/include/drm/drm_device.h
+@@ -67,6 +67,21 @@ enum switch_power_state {
+ 	DRM_SWITCH_POWER_DYNAMIC_OFF = 3,
+ };
+ 
++/**
++ * enum drm_gpu_type - kind of GPU a &drm_device drives
++ */
++enum drm_gpu_type {
++	/** @DRM_GPU_UNKNOWN: The driver does not report the GPU type. */
++	DRM_GPU_UNKNOWN = 0,
++	/**
++	 * @DRM_GPU_INTEGRATED: An integrated GPU, for example an APU or SoC
++	 * GPU sharing system memory.
++	 */
++	DRM_GPU_INTEGRATED,
++	/** @DRM_GPU_DISCRETE: A discrete GPU. */
++	DRM_GPU_DISCRETE,
++};
++
+ /**
+  * struct drm_device - DRM device structure
+  *
+@@ -105,6 +120,16 @@ struct drm_device {
+ 	 */
+ 	struct device *dma_dev;
+ 
++	/**
++	 * @gpu_type:
++	 *
++	 * Whether the device is a discrete or an integrated GPU. Drivers that
++	 * know should set this before calling drm_dev_register(). It is
++	 * exposed to userspace through the "gpu_type" sysfs attribute, which
++	 * is hidden while this is %DRM_GPU_UNKNOWN.
++	 */
++	enum drm_gpu_type gpu_type;
++
+ 	/**
+ 	 * @managed:
+ 	 *
+
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+index 3e5634de077f1..c0b2afcb5b1ba 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c
+@@ -2498,6 +2498,11 @@ static int amdgpu_pci_probe(struct pci_dev *pdev,
+ 	if (ret)
+ 		goto err_pci;
+ 
++	if (adev->flags & AMD_IS_APU)
++		ddev->gpu_type = DRM_GPU_INTEGRATED;
++	else
++		ddev->gpu_type = DRM_GPU_DISCRETE;
++
+ retry_init:
+ 	ret = drm_dev_register(ddev, flags);
+ 	if (ret == -EAGAIN && ++retry <= 3) {
+
+diff --git a/drivers/gpu/drm/i915/i915_driver.c b/drivers/gpu/drm/i915/i915_driver.c
+index aeb7b24c81c8b..7d8a5d6157073 100644
+--- a/drivers/gpu/drm/i915/i915_driver.c
++++ b/drivers/gpu/drm/i915/i915_driver.c
+@@ -613,6 +613,11 @@ static int i915_driver_register(struct drm_i915_private *dev_priv)
+ 
+ 	intel_vgpu_register(dev_priv);
+ 
++	if (IS_DGFX(dev_priv))
++		dev_priv->drm.gpu_type = DRM_GPU_DISCRETE;
++	else
++		dev_priv->drm.gpu_type = DRM_GPU_INTEGRATED;
++
+ 	/* Reveal our presence to userspace */
+ 	ret = drm_dev_register(&dev_priv->drm, 0);
+ 	if (ret) {
+
+diff --git a/drivers/gpu/drm/xe/xe_device.c b/drivers/gpu/drm/xe/xe_device.c
+index 7e6027f49a4ca..5235eaee5dc91 100644
+--- a/drivers/gpu/drm/xe/xe_device.c
++++ b/drivers/gpu/drm/xe/xe_device.c
+@@ -1049,6 +1049,8 @@ int xe_device_probe(struct xe_device *xe)
+ 	if (err)
+ 		return err;
+ 
++	xe->drm.gpu_type = IS_DGFX(xe) ? DRM_GPU_DISCRETE : DRM_GPU_INTEGRATED;
++
+ 	err = drm_dev_register(&xe->drm, 0);
+ 	if (err)
+ 		return err;
+
+diff --git a/drivers/gpu/drm/radeon/radeon_drv.c b/drivers/gpu/drm/radeon/radeon_drv.c
+index 53d06053dec8a..c28ece170faaa 100644
+--- a/drivers/gpu/drm/radeon/radeon_drv.c
++++ b/drivers/gpu/drm/radeon/radeon_drv.c
+@@ -347,6 +347,11 @@ static int radeon_pci_probe(struct pci_dev *pdev,
+ 	if (ret)
+ 		goto err;
+ 
++	if (rdev->flags & RADEON_IS_IGP)
++		ddev->gpu_type = DRM_GPU_INTEGRATED;
++	else
++		ddev->gpu_type = DRM_GPU_DISCRETE;
++
+ 	ret = drm_dev_register(ddev, flags);
+ 	if (ret)
+ 		goto err;
+
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drm.c b/drivers/gpu/drm/nouveau/nouveau_drm.c
+index 30311688618cc..30233fdae23aa 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -695,6 +695,16 @@ nouveau_drm_device_init(struct nouveau_drm *drm)
+ 		pm_runtime_put(dev->dev);
+ 	}
+ 
++	switch (drm->client.device.info.platform) {
++	case NV_DEVICE_INFO_V0_IGP:
++	case NV_DEVICE_INFO_V0_SOC:
++		drm->dev->gpu_type = DRM_GPU_INTEGRATED;
++		break;
++	default:
++		drm->dev->gpu_type = DRM_GPU_DISCRETE;
++		break;
++	}
++
+ 	ret = drm_dev_register(drm->dev, 0);
+ 	if (ret) {
+ 		nouveau_drm_device_fini(drm);
+

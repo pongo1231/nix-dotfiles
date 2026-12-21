@@ -74,12 +74,11 @@ in
                     in
                     {
                       inherit version;
-                      modDirVersion = "7.4.0-rc7";
-                      src = pkgs.fetchFromGitHub {
-                        owner = "torvalds";
-                        repo = "linux";
-                        rev = "f44a4fe50d4b32a2724e239ebdfacb150f0159a3";
-                        hash = "sha256-6BJB4/nuyOzaUzTk6626utturPD/LIG/t1Qu3PGlX7U=";
+                      modDirVersion = "7.4.0";
+                      src = pkgs.fetchgit {
+                        url = "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git";
+                        rev = "64d0b2eb8742862beb59c400a33fafcf924f1165";
+                        hash = "sha256-ihQbekrOAqtr1ChBZ7q5SHp/hmGrNdoPyZpmMSa7n1c=";
                       };
                     };
                 };
@@ -110,12 +109,20 @@ in
           '';
         }
         {
+          name = "linux-next 7.5 integration (2026-12-18)";
+          patch = patch /linux/20261218_linux-next_7_5_integration.patch;
+        }
+        {
+          name = "keep 7.4 final kernel version";
+          patch = patch /linux/20261221_keep_7_4_final_version.patch;
+        }
+        {
           name = "nouveau detach fix";
           patch = patch /linux/nouveau-detach-fix.patch;
         }
         {
-          name = "sched: topology-aware cache scheduling";
-          patch = patch /linux/v2_20260827_wujianyong_sched_scale_cache_aware_aggregation_at_llc_granularity_rebased.patch;
+          name = "sched: topology-aware cache scheduling (v3)";
+          patch = patch /linux/v3_20261029_wujianyong_sched_scale_cache_aware_aggregation_at_llc_granularity.patch;
           extraConfig = ''
             SCHED_CACHE y
           '';
@@ -133,60 +140,24 @@ in
           patch = patch /linux/v3_20260901_usama_arif_zstd_use_x86_feature_infrastructure_for_bmi2_dispatch.patch;
         }
         {
-          name = "zram: redesign zcomp and rework backends";
-          patch = patch /linux/v7_20261009_sergey_senozhatsky_zram_redesign_zcomp_and_rework_backends.patch;
-        }
-        {
           name = "lib/lz4: stop forking upstream LZ4, vendor it";
           patch = patch /linux/v4_20260925_michal_wilczynski_lib_lz4_stop_forking_upstream_lz4_vendor_it.patch;
         }
         {
-          name = "lib/zlib: update DEFLATE to zlib 1.2.3";
-          patch = patch /linux/20261206_linux_7_5_zlib_1_2_3.patch;
-        }
-        {
-          name = "sched: improving latency of short slice tasks (rebased)";
-          patch = patch /linux/v2_20261002_vincent_guittot_improving_latency_of_short_slice_tasks_rebased.patch;
-        }
-        {
-          name = "sched: short slice re-anchors for the newer base";
-          patch = patch /linux/20261023_vincent_short_slice_reanchors.patch;
-        }
-        {
-          name = "mm/mglru: frequency guided promotion (MGLRU-FG)";
-          patch = patch /linux/v4_20261015_kairui_song_mm_mglru_frequency_guided_promotion_and_flag_cleanup.patch;
-        }
-        {
-          name = "mm/zswap: batch the writeback IO";
-          patch = patch /linux/20261007_alexandre_ghiti_mm_zswap_batch_the_writeback_io.patch;
-        }
-        {
-          name = "mm/zsmalloc: redesign object alloc API";
-          patch = patch /linux/20261111_sergey_senozhatsky_zsmalloc_redesign_object_alloc_api.patch;
-        }
-        {
-          name = "mm: zswap: batch entry freeing";
-          patch = patch /linux/20261211_yosry_ahmed_zswap_batch_entry_freeing.patch;
-        }
-        {
-          name = "mm/vmalloc: keep drain_vmap_work off vmap metadata cache lines";
-          patch = patch /linux/20261027_mm_vmalloc_drain_work_cacheline.patch;
+          name = "sched: improving latency of short slice tasks (v4)";
+          patch = patch /linux/v4_20261211_vincent_guittot_improving_latency_of_short_slice_tasks.patch;
         }
         {
           name = "net: preserve shared-frag annotation, keep ESP out of shared frags";
           patch = patch /linux/20261023_net_preserve_shared_frags.patch;
         }
         {
-          name = "ip tunnels: enable BIG TCP packets";
-          patch = patch /linux/20261207_ip_tunnels_big_tcp.patch;
-        }
-        {
-          name = "md/raid5: grow stripe hash table with stripe cache";
-          patch = patch /linux/20261116_miroslav_cimerman_md_raid5_grow_stripe_hashtbl.patch;
-        }
-        {
           name = "security: Sashiko critical/high kernel fixes (2026-12-07)";
           patch = patch /linux/20261207_sashiko_security_series.patch;
+        }
+        {
+          name = "drm/amdgpu: expose APU status via sysfs";
+          patch = patch /linux/20261208_amdgpu_apu_sysfs.patch;
         }
         /*
           {
@@ -195,20 +166,16 @@ in
           }
         */
         {
-          name = "mm: read the page cache without folio references (RFC v1)";
-          patch = patch /linux/20261019_kiryl_shutsemau_mm_read_page_cache_without_folio_references.patch;
+          name = "mm: read the page cache without folio references (RFC v2)";
+          patch = patch /linux/v2_20261104_kiryl_shutsemau_mm_read_page_cache_without_folio_references.patch;
         }
         {
-          name = "batch lookups in follow_page_mask()";
-          patch = patch /linux/v3_20260810_riel_batch_lookups_in_follow_page_mask.patch;
+          name = "batch lookups in follow_page_mask() (v5)";
+          patch = patch /linux/v5_20261102_riel_batch_lookups_in_follow_page_mask.patch;
         }
         {
-          name = "lib/crypto: x86/chacha: 16-block AVX-512";
-          patch = patch /linux/v2_20261025_antonio_quartulli_chacha_16block_avx512.patch;
-        }
-        {
-          name = "kernel build fixes for 7.4-rc4";
-          patch = patch /linux/20261127_kernel_rc4_build_fixes.patch;
+          name = "mm: zswap: batch entry freeing";
+          patch = patch /linux/20261211_yosry_ahmed_zswap_batch_entry_freeing.patch;
         }
         {
           name = "amd_pmf: opt-in STT limit overrides";
@@ -218,12 +185,20 @@ in
           name = "kbuild: speed up kernel builds (v8)";
           patch = patch /linux/20261214_lorenzo_stoakes_kbuild_speedup_v8.patch;
         }
+        {
+          name = "drm-misc-next late 7.5 batch";
+          patch = patch /linux/20261221_drm_misc_next_late.patch;
+        }
+        {
+          name = "drm: add generic gpu_type sysfs attribute";
+          patch = patch /linux/20261209_drm_gpu_type_sysfs.patch;
+        }
+        {
+          name = "kernel build glue: page alloc prototype and xe fence iterator";
+          patch = patch /linux/20261221_kernel_build_glue.patch;
+        }
       ]
       ++ lib.optionals (pkgs.stdenv.hostPlatform.system == "x86_64-linux") [
-        {
-          name = "raid6: use normal stores in x86 x4 xor_syndrome";
-          patch = patch /linux/20261207_raid6_x86_normal_stores.patch;
-        }
         {
           name = "pci: prefer MMCONFIG for config space accesses";
           patch = patch /linux/20261201_josh_triplett_pci_prefer_mmconfig.patch;

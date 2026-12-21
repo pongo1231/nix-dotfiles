@@ -1,0 +1,1330 @@
+diff --git a/include/linux/mmzone.h b/include/linux/mmzone.h
+index 9f22c761f..a88da0e24 100644
+--- a/include/linux/mmzone.h
++++ b/include/linux/mmzone.h
+@@ -211,6 +211,7 @@
+ 	NR_ZSPAGES,		/* allocated in zsmalloc */
+ #endif
+ 	NR_FREE_CMA_PAGES,
++	NR_FREE_RCU_PAGES,	/* freed, waiting for an RCU grace period */
+ #ifdef CONFIG_UNACCEPTED_MEMORY
+ 	NR_UNACCEPTED,
+ #endif
+diff --git a/include/linux/page-flags.h b/include/linux/page-flags.h
+index 0da1f1ec2..6da9c3a5a 100644
+--- a/include/linux/page-flags.h
++++ b/include/linux/page-flags.h
+@@ -107,6 +107,9 @@
+ 	PG_swapbacked,		/* Page is backed by RAM/swap */
+ 	PG_unevictable,		/* Page is "unevictable"  */
+ 	PG_dropbehind,		/* drop pages on IO completion */
++#ifdef CONFIG_PAGE_RCU_FREE
++	PG_rcu_free,		/* free only after an RCU grace period */
++#endif
+ #ifdef CONFIG_MMU
+ 	PG_mlocked,		/* Page is vma mlocked */
+ #endif
+@@ -609,6 +612,24 @@
+ 	FOLIO_TEST_CLEAR_FLAG(dropbehind, FOLIO_HEAD_PAGE)
+ 	__FOLIO_SET_FLAG(dropbehind, FOLIO_HEAD_PAGE)
+ 
++/*
++ * A lockless lookup that sees PG_rcu_free and then still finds the folio
++ * where it looked may read it until rcu_read_unlock().  Set under a
++ * reference, cleared only by the free.  Not for hugetlb or
++ * free_pages_nolock().
++ */
++#ifdef CONFIG_PAGE_RCU_FREE
++FOLIO_TEST_FLAG(rcu_free, FOLIO_HEAD_PAGE)
++	FOLIO_TEST_SET_FLAG(rcu_free, FOLIO_HEAD_PAGE)
++	__FOLIO_CLEAR_FLAG(rcu_free, FOLIO_HEAD_PAGE)
++#define __PG_RCU_FREE (1UL << PG_rcu_free)
++#else
++FOLIO_TEST_FLAG_FALSE(rcu_free)
++	FOLIO_TEST_SET_FLAG_FALSE(rcu_free)
++	__FOLIO_CLEAR_FLAG_NOOP(rcu_free)
++#define __PG_RCU_FREE 0
++#endif
++
+ #ifdef CONFIG_HIGHMEM
+ /*
+  * Must use a macro here due to header dependency issues. page_zone() is not
+diff --git a/include/linux/pagemap.h b/include/linux/pagemap.h
+index e180e6ef2..df52afb8e 100644
+--- a/include/linux/pagemap.h
++++ b/include/linux/pagemap.h
+@@ -203,6 +203,7 @@
+ 	AS_WRITEBACK_MAY_DEADLOCK_ON_RECLAIM = 9,
+ 	AS_KERNEL_FILE = 10,	/* mapping for a fake kernel file that shouldn't
+ 				   account usage to user cgroups */
++	AS_RCU_READ = 11,	/* a folio has had PG_rcu_free */
+ 	/* Bits 16-25 are used for FOLIO_ORDER */
+ 	AS_FOLIO_ORDER_BITS = 5,
+ 	AS_FOLIO_ORDER_MIN = 16,
+@@ -262,6 +263,17 @@
+ 	return mapping && test_bit(AS_UNEVICTABLE, &mapping->flags);
+ }
+ 
++static inline void mapping_set_rcu_read(struct address_space *mapping)
++{
++	if (!test_bit(AS_RCU_READ, &mapping->flags))
++		set_bit(AS_RCU_READ, &mapping->flags);
++}
++
++static inline bool mapping_rcu_read(const struct address_space *mapping)
++{
++	return test_bit(AS_RCU_READ, &mapping->flags);
++}
++
+ static inline void mapping_set_exiting(struct address_space *mapping)
+ {
+ 	set_bit(AS_EXITING, &mapping->flags);
+diff --git a/include/linux/swap.h b/include/linux/swap.h
+index d357ecf72..53bd56f85 100644
+--- a/include/linux/swap.h
++++ b/include/linux/swap.h
+@@ -312,7 +312,7 @@
+ 
+ /* linux/mm/folio.c */
+ void folio_add_lru(struct folio *folio);
+-void folio_mark_accessed(struct folio *folio);
++bool folio_mark_accessed(struct folio *folio);
+ void lru_add_drain_all(void);
+ 
+ enum lru_cache_drained {
+diff --git a/include/linux/vm_event_item.h b/include/linux/vm_event_item.h
+index 2628ccda0..c1a63f070 100644
+--- a/include/linux/vm_event_item.h
++++ b/include/linux/vm_event_item.h
+@@ -36,6 +36,8 @@
+ 		FOR_ALL_ZONES(ALLOCSTALL)
+ 		FOR_ALL_ZONES(PGSCAN_SKIP)
+ 		PGFREE, PGACTIVATE, PGDEACTIVATE, PGLAZYFREE,
++		PGFREE_RCU, PGFREE_RCU_EXPEDITE, PGFREE_RCU_DRAIN,
++		PGFREE_RCU_MARK,
+ 		PGFAULT, PGMAJFAULT,
+ 		PGLAZYFREED,
+ 		PGREUSE,
+diff --git a/include/trace/events/mmflags.h b/include/trace/events/mmflags.h
+index 942746e4d..6c83050cc 100644
+--- a/include/trace/events/mmflags.h
++++ b/include/trace/events/mmflags.h
+@@ -117,6 +117,12 @@
+ #define IF_HAVE_PG_IDLE(_name)
+ #endif
+ 
++#ifdef CONFIG_PAGE_RCU_FREE
++#define IF_HAVE_PG_RCU_FREE(_name) ,{1UL << PG_##_name, __stringify(_name)}
++#else
++#define IF_HAVE_PG_RCU_FREE(_name)
++#endif
++
+ #ifdef CONFIG_ARCH_USES_PG_ARCH_2
+ #define IF_HAVE_PG_ARCH_2(_name) ,{1UL << PG_##_name, __stringify(_name)}
+ #else
+@@ -152,6 +158,7 @@
+ 	DEF_PAGEFLAG_NAME(swapbacked),					\
+ 	DEF_PAGEFLAG_NAME(unevictable),					\
+ 	DEF_PAGEFLAG_NAME(dropbehind)					\
++IF_HAVE_PG_RCU_FREE(rcu_free)						\
+ IF_HAVE_PG_MLOCK(mlocked)						\
+ IF_HAVE_PG_HWPOISON(hwpoison)						\
+ IF_HAVE_PG_IDLE(idle)							\
+diff --git a/mm/Kconfig b/mm/Kconfig
+index d6131fb7c..9ff2d6d68 100644
+--- a/mm/Kconfig
++++ b/mm/Kconfig
+@@ -702,6 +702,24 @@
+ 	  latency.  This option sets the upper limit of scale factor to limit
+ 	  the maximum latency.
+ 
++config PAGE_RCU_FREE
++	def_bool y
++	depends on 64BIT
++	depends on !PREEMPT_RT
++	help
++	  Reads from the page cache can copy from folios that are read
++	  again and again without taking a reference on them, so small
++	  reads of one file from many CPUs do not contend on the folio's
++	  reference count.  The cost is that memory freed from such
++	  folios becomes reusable only after an RCU grace period.
++
++	  64-bit only: it takes a page flag, and those are scarce on
++	  32-bit.  Not on PREEMPT_RT, where expedited grace periods are
++	  normal ones, so freeing the waiting pages on demand would stall.
++
++	  Writing 0 to lockless_page_cache_read in debugfs turns these
++	  reads off.
++
+ config PHYS_ADDR_T_64BIT
+ 	def_bool 64BIT
+ 
+diff --git a/mm/compaction.c b/mm/compaction.c
+index b4031348a..d5939aa5a 100644
+--- a/mm/compaction.c
++++ b/mm/compaction.c
+@@ -2777,6 +2777,14 @@
+ 				block_start_pfn(cc->migrate_pfn, cc->order);
+ 
+ 			if (last_migrated_pfn < current_block_start) {
++				/*
++				 * Folios migrated away from lockless readers
++				 * are freed after a grace period.  Async
++				 * compaction does not wait for it.
++				 */
++				if (cc->mode != MIGRATE_ASYNC &&
++				    zone_rcu_free_waiting(cc->zone))
++					rcu_free_drain();
+ 				lru_add_drain_cpu_zone(cc->zone);
+ 				/* No more flushing until we migrate again */
+ 				last_migrated_pfn = 0;
+diff --git a/mm/filemap.c b/mm/filemap.c
+index 0bfe7009f..fa57c79fe 100644
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -50,6 +50,7 @@
+ #include <linux/rcupdate_wait.h>
+ #include <linux/sched/mm.h>
+ #include <linux/sysctl.h>
++#include <linux/debugfs.h>
+ #include <linux/pgalloc.h>
+ #include <linux/oom.h>
+ 
+@@ -2809,6 +2810,101 @@
+ 	return (pos1 >> shift == pos2 >> shift);
+ }
+ 
++#ifdef CONFIG_PAGE_RCU_FREE
++/* Writing 0 to lockless_page_cache_read in debugfs turns the reads off */
++static DEFINE_STATIC_KEY_TRUE(lockless_read_key);
++
++static bool lockless_read_enabled(void)
++{
++	return static_branch_likely(&lockless_read_key);
++}
++
++#ifdef CONFIG_DEBUG_FS
++static int lockless_read_get(void *data, u64 *val)
++{
++	*val = static_key_enabled(&lockless_read_key);
++	return 0;
++}
++
++static int lockless_read_set(void *data, u64 val)
++{
++	if (val > 1)
++		return -EINVAL;
++	if (val)
++		static_branch_enable(&lockless_read_key);
++	else
++		static_branch_disable(&lockless_read_key);
++	return 0;
++}
++DEFINE_DEBUGFS_ATTRIBUTE(lockless_read_fops, lockless_read_get,
++			 lockless_read_set, "%llu\n");
++
++static int __init lockless_read_debugfs_init(void)
++{
++	debugfs_create_file_unsafe("lockless_page_cache_read", 0644, NULL, NULL,
++				   &lockless_read_fops);
++	return 0;
++}
++late_initcall(lockless_read_debugfs_init);
++#endif
++#else
++static bool lockless_read_enabled(void)
++{
++	return false;
++}
++#endif
++
++/*
++ * Reads keep coming back to @folio: free it only after an RCU grace period
++ * from now on.  Not if its next read needs a reference anyway.  Not if it
++ * is unevictable: folio_mark_accessed() calls such a folio hot after at
++ * most one access, so every ramfs folio that is read would get the flag.
++ */
++static void filemap_mark_hot(struct folio *folio)
++{
++	struct address_space *mapping;
++
++	if (!lockless_read_enabled())
++		return;
++	if (folio_test_rcu_free(folio) || !folio_test_uptodate(folio) ||
++	    folio_test_dropbehind(folio) || folio_test_unevictable(folio))
++		return;
++	/* shmem does no readahead: there the bit is PG_reclaim */
++	if (folio_test_readahead(folio) && !folio_test_swapbacked(folio))
++		return;
++	if (folio_test_set_rcu_free(folio))
++		return;
++
++	count_vm_events(PGFREE_RCU_MARK, folio_nr_pages(folio));
++	/* NULL if the folio was truncated meanwhile */
++	mapping = READ_ONCE(folio->mapping);
++	if (mapping)
++		mapping_set_rcu_read(mapping);
++}
++
++/*
++ * filemap_read() is about to copy from @folio at @pos.  @last_pos is where
++ * the previous read of this open file ended, or how far this one has got.
++ *
++ * Reading on in the folio that the last read ended in is not another access
++ * to it: a folio read in small pieces is marked accessed once.
++ *
++ * The folio is hot when folio_mark_accessed() finds it as accessed as the
++ * LRU records, or when this open file goes back to data that it has just
++ * read.
++ */
++void filemap_read_accessed(struct folio *folio, loff_t pos, loff_t last_pos)
++{
++	bool hot;
++
++	if (pos_same_folio(pos, last_pos - 1, folio))
++		hot = pos < last_pos;
++	else
++		hot = folio_mark_accessed(folio);
++	if (hot)
++		filemap_mark_hot(folio);
++}
++
+ static void filemap_end_dropbehind_read(struct folio *folio)
+ {
+ 	if (!folio_test_dropbehind(folio))
+@@ -2821,6 +2917,225 @@
+ 	}
+ }
+ 
++/*
++ * Whether filemap_read_rcu_batch() can copy from @folio, or has to leave it
++ * to the slow path, which holds a reference for readahead, dropbehind and
++ * folio_mark_accessed(), and deals with poisoned pages.  @last_index is the
++ * page the previous copy ended in.
++ */
++static bool filemap_read_rcu_can_copy(struct folio *folio, pgoff_t index,
++				      pgoff_t last_index)
++{
++	if (!folio_test_uptodate(folio) || folio_test_dropbehind(folio))
++		return false;
++	/* shmem does no readahead: there the bit is PG_reclaim */
++	if (folio_test_readahead(folio) && !folio_test_swapbacked(folio))
++		return false;
++	/* A split clears PG_head before it puts the new folios in their slots */
++	if (!folio_test_large(folio) && folio->index != index)
++		return false;
++	/* memory_failure() waits only for readers that got past this */
++	if (folio_test_hwpoison(folio))
++		return false;
++	/* Not folio_test_has_hwpoisoned(): it asserts PG_head, a split clears it */
++	if (folio_test_large(folio) &&
++	    test_bit(PG_has_hwpoisoned, &folio->_flags_1))
++		return false;
++
++	/*
++	 * The slow path does not call folio_mark_accessed() on the folio that
++	 * the previous read ended in, so copying from it skips nothing.  The
++	 * folio's size can change without a reference: compare pages instead.
++	 */
++	if (index == last_index)
++		return true;
++
++	/* Otherwise only if folio_mark_accessed() would leave it as it is */
++	if (lru_gen_enabled()) {
++		unsigned long all = LRU_REFS_FLAGS | BIT(PG_workingset);
++
++		return folio_test_unevictable(folio) ||
++		       (READ_ONCE(folio->flags.f) & all) == all;
++	}
++	return folio_test_referenced(folio) && !folio_test_idle(folio) &&
++	       (folio_test_active(folio) || folio_test_unevictable(folio));
++}
++
++/*
++ * Return the folio at @pos if it is this file's page until rcu_read_unlock(),
++ * and read i_size into @isize.  A folio with PG_rcu_free is freed only after
++ * an RCU grace period.  Without a reference, the folio that xas_load()
++ * returned can be freed and its memory reused as another folio before the
++ * flag is tested, so look at the slot again after the flag.
++ */
++static struct folio *filemap_read_rcu_lookup(struct xa_state *xas,
++		struct inode *inode, loff_t pos, loff_t *isize)
++{
++	struct folio *folio;
++
++	xas_set(xas, pos >> PAGE_SHIFT);
++	folio = xas_load(xas);
++	if (xas_retry(xas, folio) || !folio || xa_is_value(folio))
++		return NULL;
++
++	/* Not folio_test_rcu_free(): it may not be a folio any more */
++	if (!(READ_ONCE(folio->flags.f) & __PG_RCU_FREE))
++		return NULL;
++	/* Read i_size and slot after the flag: it implies uptodate */
++	smp_rmb();
++	*isize = i_size_read(inode);
++	if (pos >= *isize)
++		return NULL;
++	/* i_size_read() is an acquire; a write fills the slot first */
++	if (xas_reload(xas) != folio)
++		return NULL;
++	/* Read the rest of the folio only once the slot holds it */
++	smp_rmb();
++	return folio;
++}
++
++/*
++ * How much of @bytes, starting @offset into page @index, can be copied from
++ * @folio.  A folio is in all the slots of its range or in none: when the slot
++ * of the last page holds it too, so do the slots in between, and the pages
++ * are this folio's.
++ */
++static size_t filemap_read_rcu_size(struct xa_state *xas, struct folio *folio,
++		pgoff_t index, size_t offset, size_t bytes)
++{
++	pgoff_t end = index + DIV_ROUND_UP(offset + bytes, PAGE_SIZE);
++	unsigned int order;
++	pgoff_t next;
++
++	if (end - index > 1 && folio_test_large(folio)) {
++		/* A split can change it under us: it only picks the page to check */
++		order = min(folio_large_order(folio), MAX_PAGECACHE_ORDER);
++		next = folio->index + (1UL << order);
++		if (next > index && next < end)
++			end = next;
++		xas_set(xas, end - 1);
++		/* A split after this copies PG_rcu_free to the new folios */
++		if (xas_load(xas) == folio)
++			return min(bytes, (end - index) * PAGE_SIZE - offset);
++	}
++	return min(bytes, PAGE_SIZE - offset);
++}
++
++/*
++ * Copy @bytes from @folio, starting @offset into its page at @index.  Page
++ * by page, as copy_page_to_iter() does, without its checks for each call.
++ * Not copy_to_iter(): its usercopy check reads the folio's order, which a
++ * split can change.
++ */
++static size_t filemap_read_rcu_copy(struct folio *folio, pgoff_t index,
++		size_t offset, size_t bytes, struct iov_iter *iter)
++{
++	struct page *page = folio_page(folio, index - folio->index);
++	size_t n = 0;
++
++	while (n < bytes) {
++		size_t len = min(bytes - n, PAGE_SIZE - offset);
++		size_t done;
++		void *kaddr;
++
++		kaddr = kmap_local_page(page);
++		done = _copy_to_iter(kaddr + offset, len, iter);
++		kunmap_local(kaddr);
++		n += done;
++		if (done < len)
++			break;
++		offset = 0;
++		page++;
++	}
++	return n;
++}
++
++/* Bytes one RCU read section copies at most: it holds up grace periods */
++#define FILEMAP_RCU_READ_MAX	SZ_512K
++
++/*
++ * Copy from folios with PG_rcu_free without taking references, at most
++ * FILEMAP_RCU_READ_MAX bytes under one rcu_read_lock().  Return true if that
++ * much was copied and the read is not done.  *last_index is the page the
++ * previous copy ended in, set as the slow path sets last_pos.
++ */
++static bool filemap_read_rcu_batch(struct kiocb *iocb, struct iov_iter *iter,
++		pgoff_t *last_index, size_t *copied)
++{
++	struct address_space *mapping = iocb->ki_filp->f_mapping;
++	struct inode *inode = mapping->host;
++	XA_STATE(xas, &mapping->i_pages, 0);
++	size_t budget = FILEMAP_RCU_READ_MAX;
++	bool more = false;
++
++	/* flush_dcache_folio() is not known to be safe without a reference */
++	if (ARCH_IMPLEMENTS_FLUSH_DCACHE_PAGE &&
++	    mapping_writably_mapped(mapping))
++		return false;
++
++	/* A user fault cannot sleep in the RCU read section: it ends the copy */
++	rcu_read_lock();
++	pagefault_disable();
++	while (iov_iter_count(iter)) {
++		loff_t pos = iocb->ki_pos;
++		pgoff_t index = pos >> PAGE_SHIFT;
++		size_t offset = offset_in_page(pos);
++		struct folio *folio;
++		size_t bytes, n;
++		loff_t isize;
++
++		if (!budget) {
++			more = true;
++			break;
++		}
++		folio = filemap_read_rcu_lookup(&xas, inode, pos, &isize);
++		if (!folio)
++			break;
++		if (!filemap_read_rcu_can_copy(folio, index, *last_index))
++			break;
++
++		bytes = min_t(loff_t, isize - pos, iov_iter_count(iter));
++		bytes = filemap_read_rcu_size(&xas, folio, index, offset,
++					      min(bytes, budget));
++		n = filemap_read_rcu_copy(folio, index, offset, bytes, iter);
++		*copied += n;
++		iocb->ki_pos += n;
++		budget -= n;
++		if (n)
++			*last_index = (pos + n - 1) >> PAGE_SHIFT;
++		if (n < bytes)
++			break;
++	}
++	pagefault_enable();
++	rcu_read_unlock();
++
++	return more;
++}
++
++/*
++ * Copy from the page cache without folio references, in batches, and
++ * return how much was copied.  The slow path reads the rest.
++ */
++size_t filemap_read_rcu(struct kiocb *iocb, struct iov_iter *iter,
++		loff_t last_pos)
++{
++	/* The page the previous read ended in; ULONG_MAX if none */
++	pgoff_t last_index = (last_pos - 1) >> PAGE_SHIFT;
++	size_t copied = 0;
++
++	/* Not when switched off, or on an inode that never had a folio flagged */
++	if (!lockless_read_enabled() ||
++	    !mapping_rcu_read(iocb->ki_filp->f_mapping))
++		return 0;
++
++	while (filemap_read_rcu_batch(iocb, iter, &last_index, &copied)) {
++		if (fatal_signal_pending(current))
++			break;
++		cond_resched();
++	}
++	return copied;
++}
++
+ /**
+  * filemap_read - Read data from the page cache.
+  * @iocb: The iocb to read.
+@@ -2841,11 +3156,11 @@
+ 	struct file_ra_state *ra = &filp->f_ra;
+ 	struct address_space *mapping = filp->f_mapping;
+ 	struct inode *inode = mapping->host;
+-	struct folio_batch fbatch;
+ 	int i, error = 0;
+ 	bool writably_mapped;
+ 	loff_t isize, end_offset;
+ 	loff_t last_pos = ra->prev_pos;
++	size_t fast_read;
+ 
+ 	if (unlikely(iocb->ki_pos < 0))
+ 		return -EINVAL;
+@@ -2855,9 +3170,24 @@
+ 		return 0;
+ 
+ 	iov_iter_truncate(iter, inode->i_sb->s_maxbytes - iocb->ki_pos);
+-	folio_batch_init(&fbatch);
+ 
++	fast_read = filemap_read_rcu(iocb, iter, last_pos);
++	if (fast_read) {
++		already_read += fast_read;
++		last_pos = iocb->ki_pos;
++		if (!iov_iter_count(iter)) {
++			file_accessed(filp);
++			/* Readahead of a random file ignores it: skip the shared store */
++			if (!(filp->f_mode & FMODE_RANDOM))
++				ra->prev_pos = last_pos;
++			return already_read;
++		}
++	}
++
+ 	do {
++		struct folio_batch fbatch;
++
++		folio_batch_init(&fbatch);
+ 		cond_resched();
+ 
+ 		/*
+@@ -2894,14 +3224,6 @@
+ 		 */
+ 		writably_mapped = mapping_writably_mapped(mapping);
+ 
+-		/*
+-		 * When a read accesses the same folio several times, only
+-		 * mark it as accessed the first time.
+-		 */
+-		if (!pos_same_folio(iocb->ki_pos, last_pos - 1,
+-				    fbatch.folios[0]))
+-			folio_mark_accessed(fbatch.folios[0]);
+-
+ 		for (i = 0; i < folio_batch_count(&fbatch); i++) {
+ 			struct folio *folio = fbatch.folios[i];
+ 			size_t fsize = folio_size(folio);
+@@ -2912,8 +3234,7 @@
+ 
+ 			if (end_offset < folio_pos(folio))
+ 				break;
+-			if (i > 0)
+-				folio_mark_accessed(folio);
++			filemap_read_accessed(folio, iocb->ki_pos, last_pos);
+ 			/*
+ 			 * If users can be writing to this folio using arbitrary
+ 			 * virtual addresses, take care of potential aliasing
+@@ -2940,7 +3261,6 @@
+ 			filemap_end_dropbehind_read(folio);
+ 			folio_put(folio);
+ 		}
+-		folio_batch_init(&fbatch);
+ 	} while (iov_iter_count(iter) && iocb->ki_pos < isize && !error);
+ 
+ 	file_accessed(filp);
+diff --git a/mm/folio.c b/mm/folio.c
+index 9a995c209..dc7df4a31 100644
+--- a/mm/folio.c
++++ b/mm/folio.c
+@@ -448,15 +448,25 @@
+  *
+  * When a newly allocated folio is not yet visible, so safe for non-atomic ops,
+  * __folio_set_referenced() may be substituted for folio_mark_accessed().
++ *
++ * Return: true if @folio is hot: it was already as accessed as the LRU
++ * records.  On the classic LRU that is active or unevictable, referenced
++ * and not idle; on the multi-gen LRU, unevictable, or PG_referenced, all
++ * the refs bits and PG_workingset set.  False for a dropbehind folio.
+  */
+-void folio_mark_accessed(struct folio *folio)
++bool folio_mark_accessed(struct folio *folio)
+ {
++	bool hot = false;
++
+ 	if (folio_test_dropbehind(folio))
+-		return;
++		return false;
+ 	if (lru_gen_enabled()) {
++		hot = folio_test_unevictable(folio) ||
++		      (READ_ONCE(folio->flags.f) & LRU_REFS_FLAGS) ==
++		      LRU_REFS_FLAGS;
+ 		if (!folio_test_unevictable(folio))
+ 			folio_inc_lru_refs(folio, 0);
+-		return;
++		return hot;
+ 	}
+ 
+ 	if (!folio_test_referenced(folio)) {
+@@ -467,6 +477,7 @@
+ 		 * this list is never rotated or maintained, so marking an
+ 		 * unevictable page accessed has no effect.
+ 		 */
++		hot = true;
+ 	} else if (!folio_test_active(folio)) {
+ 		/*
+ 		 * If the folio is on the LRU, queue it for activation via
+@@ -480,9 +491,14 @@
+ 			__lru_cache_activate_folio(folio);
+ 		folio_reset_lru_refs(folio);
+ 		workingset_activation(folio);
++	} else {
++		hot = true;
+ 	}
+-	if (folio_test_idle(folio))
++	if (folio_test_idle(folio)) {
+ 		folio_clear_idle(folio);
++		hot = false;
++	}
++	return hot;
+ }
+ EXPORT_SYMBOL(folio_mark_accessed);
+ 
+diff --git a/mm/huge_memory.c b/mm/huge_memory.c
+index 83944b58c..ceb91153b 100644
+--- a/mm/huge_memory.c
++++ b/mm/huge_memory.c
+@@ -3875,6 +3875,7 @@
+ #endif
+ 				 (1L << PG_dirty) |
+ 				 (1L << PG_dropbehind) |
++				 __PG_RCU_FREE |
+ 				 LRU_GEN_MASK | LRU_REFS_MASK);
+ 
+ 		/*
+diff --git a/mm/internal.h b/mm/internal.h
+index cb8bcac72..102dc0b71 100644
+--- a/mm/internal.h
++++ b/mm/internal.h
+@@ -1277,6 +1277,9 @@
+  */
+ ssize_t splice_folio_into_pipe(struct pipe_inode_info *pipe,
+ 			       struct folio *folio, loff_t fpos, size_t size);
++void filemap_read_accessed(struct folio *folio, loff_t pos, loff_t last_pos);
++size_t filemap_read_rcu(struct kiocb *iocb, struct iov_iter *iter,
++			loff_t last_pos);
+ bool folio_wait_bit_timeout(struct folio *folio, int bit_nr, long timeout);
+ 
+ static inline bool vma_is_single_threaded_private(struct vm_area_struct *vma)
+diff --git a/mm/memory-failure.c b/mm/memory-failure.c
+index 355fbcf97..ee1d97a5d 100644
+--- a/mm/memory-failure.c
++++ b/mm/memory-failure.c
+@@ -253,6 +253,10 @@
+ 			return false;
+ 	}
+ 
++	/* The free of a hwpoisoned page is not deferred: wait for readers */
++	if (release && folio_test_rcu_free(page_folio(page)))
++		synchronize_rcu();
++
+ 	SetPageHWPoison(page);
+ 	if (release)
+ 		put_page(page);
+@@ -1456,6 +1460,19 @@
+ 	return 0;
+ }
+ 
++/* A page waiting for a grace period is not in the buddy yet: free it */
++static void mf_free_rcu_pages(struct page *p)
++{
++	if (!zone_rcu_free_waiting(page_zone(p)))
++		return;
++	if (page_count(p))
++		return;
++	if (is_free_buddy_page(p))
++		return;
++
++	rcu_free_sync();
++}
++
+ #define GET_PAGE_MAX_RETRY_NUM 3
+ 
+ static int get_any_page(struct page *p, unsigned long flags)
+@@ -1480,6 +1497,7 @@
+ 	}
+ 
+ try_again:
++	mf_free_rcu_pages(p);
+ 	if (!count_increased) {
+ 		ret = __get_hwpoison_page(p, flags);
+ 		if (!ret) {
+@@ -2487,6 +2505,7 @@
+ 	if (res != -ENOENT)
+ 		goto unlock_mutex;
+ 
++	mf_free_rcu_pages(p);
+ 	if (TestSetPageHWPoison(p)) {
+ 		res = -EHWPOISON;
+ 		if (flags & MF_ACTION_REQUIRED)
+@@ -2494,6 +2513,13 @@
+ 		if (flags & MF_COUNT_INCREASED)
+ 			put_page(p);
+ 		action_result(pfn, MF_MSG_ALREADY_POISONED, MF_FAILED);
++		/*
++		 * The memory_failure() that set PG_hwpoison may have failed
++		 * without waiting for lockless readers, and the caller may
++		 * unmap the page once this returns 0.
++		 */
++		if (!res && folio_test_rcu_free(page_folio(p)))
++			synchronize_rcu();
+ 		goto unlock_mutex;
+ 	}
+ 
+@@ -2657,6 +2683,13 @@
+ 
+ identify_page_state:
+ 	res = identify_page_state(pfn, p, page_flags);
++	/*
++	 * The caller may unmap the page once this returns 0.  Lockless
++	 * readers that started before the page got PG_hwpoison, or before a
++	 * split left it in a folio of its own, may still be copying it.
++	 */
++	if (!res && folio_test_rcu_free(folio))
++		synchronize_rcu();
+ 	mutex_unlock(&mf_mutex);
+ 	return res;
+ unlock_page:
+diff --git a/mm/memory_hotplug.c b/mm/memory_hotplug.c
+index eee55e6ef..32d6a04ea 100644
+--- a/mm/memory_hotplug.c
++++ b/mm/memory_hotplug.c
+@@ -1985,6 +1985,7 @@
+ 		.nid = NUMA_NO_NODE,
+ 	};
+ 	unsigned long flags;
++	bool migrated;
+ 	char *reason;
+ 	int ret;
+ 	unsigned long normal_pages = 0;
+@@ -2068,6 +2069,7 @@
+ 
+ 	do {
+ 		pfn = start_pfn;
++		migrated = false;
+ 		do {
+ 			/*
+ 			 * Historically we always checked for any signal and
+@@ -2089,6 +2091,7 @@
+ 				 * out
+ 				 */
+ 				do_migrate_range(pfn, end_pfn);
++				migrated = true;
+ 			}
+ 		} while (!ret);
+ 
+@@ -2110,6 +2113,9 @@
+ 
+ 		ret = test_pages_isolated(start_pfn, end_pfn,
+ 					  PB_ISOLATE_MODE_MEM_OFFLINE);
++		/* What this pass migrated can wait for a grace period */
++		if (ret && migrated && zone_rcu_free_waiting(zone))
++			rcu_free_sync();
+ 
+ 	} while (ret);
+ 
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index eb64be8f8..d80a8c1e9 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -1330,6 +1330,206 @@
+ 
+ #endif /* CONFIG_MEM_ALLOC_PROFILING */
+ 
++#define RCU_FREE_EXPEDITE	(SZ_4M >> PAGE_SHIFT)
++
++/*
++ * Each CPU has at most one grace period in flight (@queued), covering
++ * @batch.  Folios freed meanwhile wait on @pending for the next one.
++ */
++struct rcu_free_pcpu {
++	spinlock_t lock;
++	bool queued;
++	struct list_head pending;
++	struct list_head batch;
++	unsigned long nr_pending;
++	struct rcu_work rwork;
++	struct work_struct expedite;
++};
++
++static DEFINE_PER_CPU(struct rcu_free_pcpu, rcu_free_pcpu);
++
++static struct workqueue_struct *rcu_free_wq __ro_after_init;
++
++static void rcu_free_start(struct rcu_free_pcpu *r)
++{
++	lockdep_assert_held(&r->lock);
++
++	if (r->queued || list_empty(&r->pending))
++		return;
++
++	list_splice_init(&r->pending, &r->batch);
++	r->nr_pending = 0;
++	r->queued = true;
++	WARN_ON_ONCE(!queue_rcu_work(rcu_free_wq, &r->rwork));
++}
++
++static void rcu_free_take(struct rcu_free_pcpu *r, struct list_head *list)
++{
++	lockdep_assert_held(&r->lock);
++
++	list_splice_tail_init(&r->batch, list);
++	list_splice_tail_init(&r->pending, list);
++	r->nr_pending = 0;
++}
++
++static unsigned long rcu_free_pages(struct list_head *list, bool direct)
++{
++	struct folio_batch fbatch;
++	struct folio *folio, *next;
++	unsigned long nr = 0;
++
++	folio_batch_init(&fbatch);
++	list_for_each_entry_safe(folio, next, list, lru) {
++		nr += folio_nr_pages(folio);
++		mod_zone_page_state(folio_zone(folio), NR_FREE_RCU_PAGES,
++				    -folio_nr_pages(folio));
++		if (direct) {
++			__free_pages_ok(&folio->page, folio_order(folio),
++					FPI_NONE);
++			cond_resched();
++		} else if (!folio_batch_add(&fbatch, folio)) {
++			free_unref_folios(&fbatch);
++			cond_resched_tasks_rcu_qs();
++		}
++	}
++	if (folio_batch_count(&fbatch))
++		free_unref_folios(&fbatch);
++	return nr;
++}
++
++/*
++ * Free what rcu_free_take() took: the grace period starts after that.
++ * @direct frees to the buddy lists instead of this CPU's pcp lists.
++ */
++static unsigned long rcu_free_flush(struct list_head *list, bool direct)
++{
++	if (list_empty(list))
++		return 0;
++
++	synchronize_rcu_expedited();
++	return rcu_free_pages(list, direct);
++}
++
++static void rcu_free_workfn(struct work_struct *work)
++{
++	struct rcu_free_pcpu *r = container_of(to_rcu_work(work),
++					       struct rcu_free_pcpu, rwork);
++	LIST_HEAD(done);
++
++	spin_lock_irq(&r->lock);
++	list_splice_init(&r->batch, &done);
++	r->queued = false;
++	rcu_free_start(r);
++	spin_unlock_irq(&r->lock);
++
++	rcu_free_pages(&done, false);
++}
++
++static void rcu_free_expedite_workfn(struct work_struct *work)
++{
++	struct rcu_free_pcpu *r = container_of(work, struct rcu_free_pcpu,
++					       expedite);
++	LIST_HEAD(list);
++
++	spin_lock_irq(&r->lock);
++	rcu_free_take(r, &list);
++	spin_unlock_irq(&r->lock);
++
++	if (rcu_free_flush(&list, false))
++		count_vm_event(PGFREE_RCU_EXPEDITE);
++}
++
++static void rcu_free_defer(struct folio *folio)
++{
++	struct rcu_free_pcpu *r = raw_cpu_ptr(&rcu_free_pcpu);
++	struct zone *zone = folio_zone(folio);
++	unsigned long free, waiting;
++	unsigned long flags;
++
++	spin_lock_irqsave(&r->lock, flags);
++	__mod_zone_page_state(zone, NR_FREE_RCU_PAGES, folio_nr_pages(folio));
++	list_add_tail(&folio->lru, &r->pending);
++	r->nr_pending += folio_nr_pages(folio);
++	rcu_free_start(r);
++	spin_unlock_irqrestore(&r->lock, flags);
++
++	/* Unlocked: a stale count delays the expedite by one free */
++	if (data_race(r->nr_pending) <= RCU_FREE_EXPEDITE ||
++	    work_pending(&r->expedite))
++		return;
++
++	/*
++	 * An expedited grace period interrupts every CPU: only while the
++	 * zone is short of memory, or while more than an eighth of what it
++	 * has free waits here.
++	 */
++	free = zone_page_state(zone, NR_FREE_PAGES);
++	waiting = zone_page_state(zone, NR_FREE_RCU_PAGES);
++	if (free < high_wmark_pages(zone) || waiting > free / 8)
++		queue_work(rcu_free_wq, &r->expedite);
++}
++
++/*
++ * Free what every CPU's lists hold, straight to the buddy lists: the
++ * callers want to allocate the pages next.  A concurrent drain holds the
++ * lock until it has freed what it took.
++ */
++void rcu_free_drain(void)
++{
++	static DEFINE_MUTEX(lock);
++	LIST_HEAD(list);
++	int cpu;
++
++	mutex_lock(&lock);
++	for_each_possible_cpu(cpu) {
++		struct rcu_free_pcpu *r = per_cpu_ptr(&rcu_free_pcpu, cpu);
++
++		spin_lock_irq(&r->lock);
++		rcu_free_take(r, &list);
++		spin_unlock_irq(&r->lock);
++	}
++	if (rcu_free_flush(&list, true))
++		count_vm_event(PGFREE_RCU_DRAIN);
++	/* An expedite in flight holds pages it took off the lists */
++	for_each_possible_cpu(cpu)
++		flush_work(&per_cpu_ptr(&rcu_free_pcpu, cpu)->expedite);
++	mutex_unlock(&lock);
++}
++
++/* Free every waiting folio, including those a work took off the lists */
++void rcu_free_sync(void)
++{
++	int cpu;
++
++	if (!IS_ENABLED(CONFIG_PAGE_RCU_FREE))
++		return;
++
++	rcu_free_drain();
++	for_each_possible_cpu(cpu)
++		flush_work(&per_cpu_ptr(&rcu_free_pcpu, cpu)->rwork.work);
++}
++
++static void __init rcu_free_init(void)
++{
++	int cpu;
++
++	if (!IS_ENABLED(CONFIG_PAGE_RCU_FREE))
++		return;
++
++	rcu_free_wq = alloc_workqueue("rcu_free",
++				      WQ_MEM_RECLAIM | WQ_PERCPU, 0);
++
++	for_each_possible_cpu(cpu) {
++		struct rcu_free_pcpu *r = per_cpu_ptr(&rcu_free_pcpu, cpu);
++
++		spin_lock_init(&r->lock);
++		INIT_LIST_HEAD(&r->pending);
++		INIT_LIST_HEAD(&r->batch);
++		INIT_RCU_WORK(&r->rwork, rcu_free_workfn);
++		INIT_WORK(&r->expedite, rcu_free_expedite_workfn);
++	}
++}
++
+ static __always_inline bool __free_pages_prepare(struct page *page,
+ 		unsigned int order, fpi_t fpi_flags)
+ {
+@@ -1344,6 +1544,19 @@
+ 
+ 	VM_BUG_ON_PAGE(PageTail(page), page);
+ 
++	/*
++	 * Not for a hwpoisoned order-0 page: it never reaches the allocator,
++	 * and page_handle_poison() takes a reference right after this free.
++	 */
++	if (unlikely(folio_test_rcu_free(folio)) &&
++	    !(PageHWPoison(page) && !order)) {
++		VM_WARN_ON_ONCE(fpi_flags & FPI_NOLOCK);
++		__folio_clear_rcu_free(folio);
++		count_vm_events(PGFREE_RCU, 1 << order);
++		rcu_free_defer(folio);
++		return false;
++	}
++
+ 	trace_mm_page_free(page, order);
+ 	kmsan_free_page(page, order);
+ 
+@@ -4702,6 +4915,58 @@
+ }
+ 
+ /*
++ * Reclaim is about to give up: if the pages waiting for a grace period,
++ * with what reclaim can still free, would bring an eligible zone above its
++ * min watermark, free them and retry.  Not for a dying task, which frees
++ * memory by exiting.
++ */
++static bool rcu_free_wait(gfp_t gfp_mask, unsigned int order,
++			  struct alloc_context *ac, int alloc_flags,
++			  int *rcu_free_waits)
++{
++	struct zone *zone;
++	struct zoneref *z;
++
++	if (!IS_ENABLED(CONFIG_PAGE_RCU_FREE))
++		return false;
++	if (tsk_is_oom_victim(current) || fatal_signal_pending(current))
++		return false;
++	if (*rcu_free_waits >= MAX_RECLAIM_RETRIES ||
++	    order > PAGE_ALLOC_COSTLY_ORDER)
++		return false;
++
++	for_each_zone_zonelist_nodemask(zone, z, ac->zonelist,
++				ac->highest_zoneidx, ac->nodemask) {
++		unsigned long waiting, available;
++
++		if (cpusets_enabled() && (alloc_flags & ALLOC_CPUSET) &&
++		    !__cpuset_zone_allowed(zone, gfp_mask))
++			continue;
++
++		waiting = zone_page_state_snapshot(zone, NR_FREE_RCU_PAGES);
++		if (!waiting)
++			continue;
++
++		available = waiting + zone_reclaimable_pages(zone) +
++			    zone_page_state_snapshot(zone, NR_FREE_PAGES);
++		/*
++		 * Count pages only: for order > 0 __zone_watermark_ok() also
++		 * wants a free block of that order, and the waiting pages are
++		 * not free yet.
++		 */
++		if (__zone_watermark_ok(zone, 0, min_wmark_pages(zone),
++					ac->highest_zoneidx, alloc_flags,
++					available)) {
++			(*rcu_free_waits)++;
++			rcu_free_drain();
++			return true;
++		}
++	}
++
++	return false;
++}
++
++/*
+  * Checks whether it makes sense to retry the reclaim to make a forward progress
+  * for the given allocation request.
+  *
+@@ -4714,7 +4979,8 @@
+ static inline bool
+ should_reclaim_retry(gfp_t gfp_mask, unsigned order,
+ 		     struct alloc_context *ac, int alloc_flags,
+-		     bool did_some_progress, int *no_progress_loops)
++		     bool did_some_progress, int *no_progress_loops,
++		     int *rcu_free_waits)
+ {
+ 	struct zone *zone;
+ 	struct zoneref *z;
+@@ -4728,10 +4994,12 @@
+ 	 * for compaction without freeing anything.
+ 	 */
+ 	if (did_some_progress && order <= PAGE_ALLOC_COSTLY_ORDER &&
+-	    !order_defrag_promoted(order, ac))
++	    !order_defrag_promoted(order, ac)) {
+ 		*no_progress_loops = 0;
+-	else
++		*rcu_free_waits = 0;
++	} else {
+ 		(*no_progress_loops)++;
++	}
+ 
+ 	if (*no_progress_loops > MAX_RECLAIM_RETRIES)
+ 		goto out;
+@@ -4787,6 +5055,10 @@
+ 	else
+ 		cond_resched();
+ out:
++	if (!ret && rcu_free_wait(gfp_mask, order, ac, alloc_flags,
++				  rcu_free_waits))
++		return true;
++
+ 	/* Before OOM, exhaust highatomic_reserve */
+ 	if (!ret)
+ 		return unreserve_highatomic_pageblock(ac, true);
+@@ -4876,6 +5148,7 @@
+ 	enum compact_result compact_result;
+ 	int compaction_retries;
+ 	int no_progress_loops;
++	int rcu_free_waits;
+ 	unsigned int cpuset_mems_cookie;
+ 	unsigned int zonelist_iter_cookie;
+ 	int reserve_flags;
+@@ -4912,6 +5185,7 @@
+ restart:
+ 	compaction_retries = 0;
+ 	no_progress_loops = 0;
++	rcu_free_waits = 0;
+ 	compact_result = COMPACT_SKIPPED;
+ 	compact_priority = DEF_COMPACT_PRIORITY;
+ 	can_retry_reserves = true;
+@@ -5110,7 +5384,8 @@
+ 		goto restart;
+ 
+ 	if (should_reclaim_retry(gfp_mask, order, ac, alloc_flags,
+-				 did_some_progress > 0, &no_progress_loops))
++				 did_some_progress > 0, &no_progress_loops,
++				 &rcu_free_waits))
+ 		goto retry;
+ 
+ 	/*
+@@ -5158,6 +5433,7 @@
+ 	/* Retry as long as the OOM killer is making progress */
+ 	if (did_some_progress) {
+ 		no_progress_loops = 0;
++		rcu_free_waits = 0;
+ 		goto retry;
+ 	}
+ 
+@@ -6559,6 +6835,8 @@
+ 	for_each_online_pgdat(pgdat)
+ 		pgdat->per_cpu_nodestats =
+ 			alloc_percpu(struct per_cpu_nodestat);
++
++	rcu_free_init();
+ }
+ 
+ __meminit void zone_pcp_init(struct zone *zone)
+@@ -7558,7 +7836,16 @@
+ 	outer_start = find_large_buddy(start);
+ 
+ 	/* Make sure the range is really isolated. */
+-	if (test_pages_isolated(outer_start, end, mode)) {
++	ret = test_pages_isolated(outer_start, end, mode);
++	if (ret && zone_rcu_free_waiting(cc.zone)) {
++		rcu_free_sync();
++
++		/* A freed folio can merge with a free buddy below start */
++		outer_start = find_large_buddy(start);
++		ret = test_pages_isolated(outer_start, end, mode);
++	}
++
++	if (ret) {
+ 		ret = -EBUSY;
+ 		goto done;
+ 	}
+diff --git a/mm/page_alloc.h b/mm/page_alloc.h
+index 5a5a90907..7d7278c93 100644
+--- a/mm/page_alloc.h
++++ b/mm/page_alloc.h
+@@ -261,7 +261,16 @@
+ 	alloc_hooks(__alloc_frozen_pages_noprof(__VA_ARGS__))
+ void free_frozen_pages(struct page *page, unsigned int order);
+ void free_unref_folios(struct folio_batch *fbatch);
++void rcu_free_drain(void);
++void rcu_free_sync(void);
+ 
++/* Whether @zone has pages waiting for a grace period */
++static inline bool zone_rcu_free_waiting(struct zone *zone)
++{
++	return IS_ENABLED(CONFIG_PAGE_RCU_FREE) &&
++	       zone_page_state_snapshot(zone, NR_FREE_RCU_PAGES);
++}
++
+ #ifdef CONFIG_NUMA
+ struct page *alloc_frozen_pages_noprof(gfp_t, unsigned int order);
+ #else
+diff --git a/mm/shmem.c b/mm/shmem.c
+index 7eca9d89e..b2e3a87d0 100644
+--- a/mm/shmem.c
++++ b/mm/shmem.c
+@@ -3738,11 +3738,19 @@
+ 	struct file *file = iocb->ki_filp;
+ 	struct inode *inode = file_inode(file);
+ 	struct address_space *mapping = inode->i_mapping;
++	loff_t last_pos = file->f_ra.prev_pos;
+ 	pgoff_t index;
+ 	unsigned long offset;
+ 	int error = 0;
+-	ssize_t retval = 0;
++	ssize_t retval;
+ 
++	retval = filemap_read_rcu(iocb, to, last_pos);
++	if (retval) {
++		last_pos = iocb->ki_pos;
++		if (!iov_iter_count(to))
++			goto out;
++	}
++
+ 	for (;;) {
+ 		struct folio *folio = NULL;
+ 		struct page *page = NULL;
+@@ -3807,12 +3815,8 @@
+ 					flush_dcache_page(page);
+ 			}
+ 
++			filemap_read_accessed(folio, iocb->ki_pos, last_pos);
+ 			/*
+-			 * Mark the folio accessed if we read the beginning.
+-			 */
+-			if (!offset)
+-				folio_mark_accessed(folio);
+-			/*
+ 			 * Ok, we have the page, and it's up-to-date, so
+ 			 * now we can copy it to user space...
+ 			 */
+@@ -3839,6 +3843,7 @@
+ 
+ 		retval += ret;
+ 		iocb->ki_pos += ret;
++		last_pos = iocb->ki_pos;
+ 
+ 		if (!iov_iter_count(to))
+ 			break;
+@@ -3848,8 +3853,9 @@
+ 		}
+ 		cond_resched();
+ 	}
+-
++out:
+ 	file_accessed(file);
++	file->f_ra.prev_pos = last_pos;
+ 	return retval ? retval : error;
+ }
+ 
+diff --git a/mm/show_mem.c b/mm/show_mem.c
+index ae85ff955..a8507f167 100644
+--- a/mm/show_mem.c
++++ b/mm/show_mem.c
+@@ -205,7 +205,7 @@
+ 		" mapped:%lu shmem:%lu pagetables:%lu\n"
+ 		" sec_pagetables:%lu bounce:%lu\n"
+ 		" kernel_misc_reclaimable:%lu\n"
+-		" free:%lu free_pcp:%lu free_cma:%lu\n",
++		" free:%lu free_pcp:%lu free_cma:%lu free_rcu:%lu\n",
+ 		global_node_page_state(NR_ACTIVE_ANON),
+ 		global_node_page_state(NR_INACTIVE_ANON),
+ 		global_node_page_state(NR_ISOLATED_ANON),
+@@ -225,7 +225,8 @@
+ 		global_node_page_state(NR_KERNEL_MISC_RECLAIMABLE),
+ 		global_zone_page_state(NR_FREE_PAGES),
+ 		free_pcp,
+-		global_zone_page_state(NR_FREE_CMA_PAGES));
++		global_zone_page_state(NR_FREE_CMA_PAGES),
++		global_zone_page_state(NR_FREE_RCU_PAGES));
+ 
+ 	for_each_online_pgdat(pgdat) {
+ 		if (show_mem_node_skip(filter, pgdat->node_id, nodemask))
+@@ -326,6 +327,7 @@
+ 			" free_pcp:%lukB"
+ 			" local_pcp:%lukB"
+ 			" free_cma:%lukB"
++			" free_rcu:%lukB"
+ 			"\n",
+ 			zone->name,
+ 			K(zone_page_state(zone, NR_FREE_PAGES)),
+@@ -352,7 +354,8 @@
+ 			0UL,
+ 			K(free_pcp),
+ 			K((unsigned long)this_cpu_read(zone->per_cpu_pageset->count)),
+-			K(zone_page_state(zone, NR_FREE_CMA_PAGES)));
++			K(zone_page_state(zone, NR_FREE_CMA_PAGES)),
++			K(zone_page_state(zone, NR_FREE_RCU_PAGES)));
+ 		printk("lowmem_reserve[]:");
+ 		for (i = 0; i < MAX_NR_ZONES; i++)
+ 			printk(KERN_CONT " %ld", zone->lowmem_reserve[i]);
+diff --git a/mm/vmstat.c b/mm/vmstat.c
+index c6beac6be..43370b900 100644
+--- a/mm/vmstat.c
++++ b/mm/vmstat.c
+@@ -1212,6 +1212,7 @@
+ 	[I(NR_ZSPAGES)]				= "nr_zspages",
+ #endif
+ 	[I(NR_FREE_CMA_PAGES)]			= "nr_free_cma",
++	[I(NR_FREE_RCU_PAGES)]			= "nr_free_rcu",
+ #ifdef CONFIG_UNACCEPTED_MEMORY
+ 	[I(NR_UNACCEPTED)]			= "nr_unaccepted",
+ #endif
+@@ -1343,6 +1344,10 @@
+ 	[I(PGACTIVATE)]				= "pgactivate",
+ 	[I(PGDEACTIVATE)]			= "pgdeactivate",
+ 	[I(PGLAZYFREE)]				= "pglazyfree",
++	[I(PGFREE_RCU)]				= "pgfree_rcu",
++	[I(PGFREE_RCU_EXPEDITE)]		= "pgfree_rcu_expedite",
++	[I(PGFREE_RCU_DRAIN)]			= "pgfree_rcu_drain",
++	[I(PGFREE_RCU_MARK)]			= "pgfree_rcu_mark",
+ 
+ 	[I(PGFAULT)]				= "pgfault",
+ 	[I(PGMAJFAULT)]				= "pgmajfault",
+@@ -2027,6 +2032,7 @@
+ 		switch (i) {
+ 		case NR_ZONE_WRITE_PENDING:
+ 		case NR_FREE_CMA_PAGES:
++		case NR_FREE_RCU_PAGES:
+ 			continue;
+ 		}
+ 		val = atomic_long_read(&vm_zone_stat[i]);

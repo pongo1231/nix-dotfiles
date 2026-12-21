@@ -1,0 +1,31 @@
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -1372,6 +1372,9 @@
+ 	r->nr_pending = 0;
+ }
+ 
++static void __free_pages_ok(struct page *page, unsigned int order,
++			    fpi_t fpi_flags);
++
+ static unsigned long rcu_free_pages(struct list_head *list, bool direct)
+ {
+ 	struct folio_batch fbatch;
+--- a/drivers/gpu/drm/xe/xe_sync.c
++++ b/drivers/gpu/drm/xe/xe_sync.c
+@@ -235,7 +235,6 @@
+ 
+ int xe_sync_entry_add_deps(struct xe_sync_entry *sync, struct xe_sched_job *job)
+ {
+-	struct dma_fence_unwrap iter;
+ 	struct dma_fence *fence;
+ 	int err = 0;
+ 
+@@ -250,7 +249,7 @@
+ 	 * the container, which forces a full GPU completion wait and drains
+ 	 * the queue.
+ 	 */
+-	dma_fence_unwrap_for_each(fence, &iter, sync->fence) {
++	dma_fence_unwrap_for_each(fence, sync->fence) {
+ 		/*
+ 		 * There is no dma_fence_unwrap_stop() helper to drop the
+ 		 * reference the iterator holds, so keep iterating without

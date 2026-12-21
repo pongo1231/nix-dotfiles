@@ -1,0 +1,2304 @@
+diff --git a/CREDITS b/CREDITS
+index c6c7b17..b1e693d 100644
+--- a/CREDITS
++++ b/CREDITS
+@@ -2340,6 +2340,10 @@ S: Schlehenweg 9
+ S: D-91080 Uttenreuth
+ S: Germany
+ 
++N: Abhinav Kumar
++E: abhinav.kumar@linux.dev
++D: Extensive work on Qualcomm display drivers
++
+ N: Jaya Kumar
+ E: jayalk@intworks.biz
+ W: http://www.intworks.biz
+@@ -4618,6 +4622,10 @@ S: 1507 145th Place SE #B5
+ S: Bellevue, Washington 98007
+ S: USA
+ 
++N: Jessica Zhang
++E: jesszhan0024@gmail.com
++D: Extensive work on Qualcomm display drivers
++
+ N: Wensong Zhang
+ E: wensong@linux-vs.org
+ D: IP virtual server (IPVS).
+diff --git a/Documentation/devicetree/bindings/display/panel/novatek,nt36523.yaml b/Documentation/devicetree/bindings/display/panel/novatek,nt36523.yaml
+index b9300a1..2f3f34d 100644
+--- a/Documentation/devicetree/bindings/display/panel/novatek,nt36523.yaml
++++ b/Documentation/devicetree/bindings/display/panel/novatek,nt36523.yaml
+@@ -22,6 +22,10 @@ properties:
+               - xiaomi,elish-boe-nt36523
+               - xiaomi,elish-csot-nt36523
+           - const: novatek,nt36523
++      - items:
++          - const: xiaomi,enuma-csot-nt36523
++          - const: xiaomi,elish-csot-nt36523
++          - const: novatek,nt36523
+       - items:
+           - enum:
+               - lenovo,j606f-boe-nt36523w
+diff --git a/Documentation/devicetree/bindings/gpu/arm,mali-valhall-csf.yaml b/Documentation/devicetree/bindings/gpu/arm,mali-valhall-csf.yaml
+index 8eccd43..a93acc6 100644
+--- a/Documentation/devicetree/bindings/gpu/arm,mali-valhall-csf.yaml
++++ b/Documentation/devicetree/bindings/gpu/arm,mali-valhall-csf.yaml
+@@ -18,6 +18,7 @@ properties:
+     oneOf:
+       - items:
+           - enum:
++              - cix,sky1-mali
+               - mediatek,mt8196-mali
+               - nxp,imx95-mali            # G310
+               - rockchip,rk3588-mali
+@@ -51,6 +52,9 @@ properties:
+           - stacks
+       - const: stacks
+ 
++  resets:
++    maxItems: 1
++
+   nvmem-cells:
+     items:
+       - description: bitmask of functional shader cores
+@@ -146,6 +150,34 @@ allOf:
+         - nvmem-cells
+         - nvmem-cell-names
+         - power-domains
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: cix,sky1-mali
++    then:
++      properties:
++        clocks:
++          minItems: 2
++          maxItems: 2
++        clock-names:
++          items:
++            - const: core
++            - const: stacks
++        power-domains:
++          maxItems: 1
++        power-domain-names: false
++        mali-supply: false
++        sram-supply: false
++        nvmem-cells: false
++        nvmem-cell-names: false
++      required:
++        - clock-names
++        - resets
++        - power-domains
++    else:
++      properties:
++        resets: false
+ 
+ examples:
+   - |
+@@ -196,4 +228,23 @@ examples:
+         power-domains = <&gpufreq>;
+     };
+ 
++  - |
++    #include <dt-bindings/clock/cix,sky1.h>
++    #include <dt-bindings/interrupt-controller/arm-gic.h>
++    #include <dt-bindings/reset/cix,sky1-s5-system-control.h>
++
++    gpu@15010000 {
++        compatible = "cix,sky1-mali", "arm,mali-valhall-csf";
++        reg = <0x15010000 0x480000>;
++        interrupts = <GIC_SPI 237 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH>,
++                     <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH>;
++        interrupt-names = "job", "mmu", "gpu";
++        clocks = <&scmi_clk CLK_TREE_GPU_CLK_CORE>,
++                 <&scmi_clk CLK_TREE_GPU_CLK_STACKS>;
++        clock-names = "core", "stacks";
++        resets = <&s5_syscon SKY1_GPU_RESET_N>;
++        power-domains = <&smc_devpd 21>;
++    };
++
+ ...
+diff --git a/MAINTAINERS b/MAINTAINERS
+index fa83a20..aa1f836 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -8508,8 +8508,6 @@ F:	include/uapi/drm/msm_drm.h
+ DRM DRIVER for Qualcomm display hardware
+ M:	Rob Clark <robin.clark@oss.qualcomm.com>
+ M:	Dmitry Baryshkov <lumag@kernel.org>
+-R:	Abhinav Kumar <abhinav.kumar@linux.dev>
+-R:	Jessica Zhang <jesszhan0024@gmail.com>
+ R:	Sean Paul <sean@poorly.run>
+ R:	Marijn Suijten <marijn.suijten@somainline.org>
+ L:	linux-arm-msm@vger.kernel.org
+@@ -23197,7 +23195,6 @@ F:	drivers/regulator/vqmmc-ipq4019-regulator.c
+ QUALCOMM IRIS VIDEO ACCELERATOR DRIVER
+ M:	Vikash Garodia <vikash.garodia@oss.qualcomm.com>
+ M:	Dikshita Agarwal <dikshita.agarwal@oss.qualcomm.com>
+-R:	Abhinav Kumar <abhinav.kumar@linux.dev>
+ L:	linux-media@vger.kernel.org
+ L:	linux-arm-msm@vger.kernel.org
+ S:	Maintained
+diff --git a/arch/arm64/boot/dts/cix/sky1-orion-o6.dts b/arch/arm64/boot/dts/cix/sky1-orion-o6.dts
+index e39c877..853c9c6 100644
+--- a/arch/arm64/boot/dts/cix/sky1-orion-o6.dts
++++ b/arch/arm64/boot/dts/cix/sky1-orion-o6.dts
+@@ -52,6 +52,10 @@
+ 	status = "okay";
+ };
+ 
++&gpu {
++	status = "okay";
++};
++
+ &iomuxc {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&pinctrl_hog>;
+diff --git a/arch/arm64/boot/dts/cix/sky1.dtsi b/arch/arm64/boot/dts/cix/sky1.dtsi
+index 0a820f4..d5d3479 100644
+--- a/arch/arm64/boot/dts/cix/sky1.dtsi
++++ b/arch/arm64/boot/dts/cix/sky1.dtsi
+@@ -762,6 +762,22 @@
+ 			};
+ 		};
+ 
++		gpu: gpu@15010000 {
++			compatible = "cix,sky1-mali", "arm,mali-valhall-csf";
++			reg = <0x0 0x15010000 0x0 0x480000>;
++			interrupts = <GIC_SPI 237 IRQ_TYPE_LEVEL_HIGH 0>,
++				     <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH 0>,
++				     <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH 0>;
++			interrupt-names = "job", "mmu", "gpu";
++			clocks = <&scmi_clk CLK_TREE_GPU_CLK_CORE>,
++				 <&scmi_clk CLK_TREE_GPU_CLK_STACKS>;
++			clock-names = "core", "stacks";
++			resets = <&s5_syscon SKY1_GPU_RESET_N>;
++			power-domains = <&smc_devpd SKY1_PD_GPU>;
++
++			status = "disabled";
++		};
++
+ 		s5_syscon: syscon@16000000 {
+ 			compatible = "cix,sky1-s5-system-control", "syscon";
+ 			reg = <0x0 0x16000000 0x0 0x1000>;
+diff --git a/drivers/accel/ivpu/ivpu_job.c b/drivers/accel/ivpu/ivpu_job.c
+index 4624d7c..72cfbf1 100644
+--- a/drivers/accel/ivpu/ivpu_job.c
++++ b/drivers/accel/ivpu/ivpu_job.c
+@@ -644,12 +644,10 @@ static struct ivpu_job *ivpu_job_signal(struct ivpu_device *vdev, u32 job_id, u3
+ 
+ 	lockdep_assert_held(&vdev->submitted_jobs_lock);
+ 
+-	job = xa_load(&vdev->submitted_jobs_xa, job_id);
++	job = ivpu_job_remove_from_submitted_jobs(vdev, job_id);
+ 	if (!job)
+ 		return NULL;
+ 
+-	ivpu_job_remove_from_submitted_jobs(vdev, job_id);
+-
+ 	if (job->job_status == VPU_JSM_STATUS_SUCCESS) {
+ 		if (job->file_priv->has_mmu_faults)
+ 			job->job_status = DRM_IVPU_JOB_STATUS_ABORTED;
+diff --git a/drivers/accel/ivpu/ivpu_mmu_context.c b/drivers/accel/ivpu/ivpu_mmu_context.c
+index 13e5dc4..3fa80bb 100644
+--- a/drivers/accel/ivpu/ivpu_mmu_context.c
++++ b/drivers/accel/ivpu/ivpu_mmu_context.c
+@@ -307,10 +307,20 @@ static void ivpu_mmu_context_unmap_page(struct ivpu_mmu_context *ctx, u64 vpu_ad
+ 		   IVPU_MMU_ENTRY_INVALID);
+ }
+ 
++static void ivpu_mmu_context_unmap_pages(struct ivpu_mmu_context *ctx, u64 vpu_addr, size_t size)
++{
++	while (size) {
++		ivpu_mmu_context_unmap_page(ctx, vpu_addr);
++		vpu_addr += IVPU_MMU_PAGE_SIZE;
++		size -= IVPU_MMU_PAGE_SIZE;
++	}
++}
++
+ static int
+ ivpu_mmu_context_map_pages(struct ivpu_device *vdev, struct ivpu_mmu_context *ctx,
+ 			   u64 vpu_addr, dma_addr_t dma_addr, size_t size, u64 prot)
+ {
++	u64 start_vpu_addr = vpu_addr;
+ 	int map_size;
+ 	int ret;
+ 
+@@ -324,8 +334,11 @@ ivpu_mmu_context_map_pages(struct ivpu_device *vdev, struct ivpu_mmu_context *ct
+ 			map_size = IVPU_MMU_PAGE_SIZE;
+ 		}
+ 
+-		if (ret)
++		if (ret) {
++			ivpu_mmu_context_unmap_pages(ctx, start_vpu_addr,
++						     vpu_addr - start_vpu_addr);
+ 			return ret;
++		}
+ 
+ 		vpu_addr += map_size;
+ 		dma_addr += map_size;
+@@ -420,15 +433,6 @@ ivpu_mmu_context_set_pages_ro(struct ivpu_device *vdev, struct ivpu_mmu_context
+ 	return 0;
+ }
+ 
+-static void ivpu_mmu_context_unmap_pages(struct ivpu_mmu_context *ctx, u64 vpu_addr, size_t size)
+-{
+-	while (size) {
+-		ivpu_mmu_context_unmap_page(ctx, vpu_addr);
+-		vpu_addr += IVPU_MMU_PAGE_SIZE;
+-		size -= IVPU_MMU_PAGE_SIZE;
+-	}
+-}
+-
+ int
+ ivpu_mmu_context_map_sgt(struct ivpu_device *vdev, struct ivpu_mmu_context *ctx, u64 vpu_addr,
+ 			 struct sg_table *sgt, size_t bo_size, bool llc_coherent, bool read_only)
+diff --git a/drivers/dma-buf/dma-buf.c b/drivers/dma-buf/dma-buf.c
+index c81c0e2..013ed8a 100644
+--- a/drivers/dma-buf/dma-buf.c
++++ b/drivers/dma-buf/dma-buf.c
+@@ -494,7 +494,6 @@ static long dma_buf_import_sync_file(struct dma_buf *dmabuf,
+ 	struct dma_buf_import_sync_file arg;
+ 	struct dma_fence *fence, *f;
+ 	enum dma_resv_usage usage;
+-	struct dma_fence_unwrap iter;
+ 	unsigned int num_fences;
+ 	int ret = 0;
+ 
+@@ -515,7 +514,7 @@ static long dma_buf_import_sync_file(struct dma_buf *dmabuf,
+ 						   DMA_RESV_USAGE_READ;
+ 
+ 	num_fences = 0;
+-	dma_fence_unwrap_for_each(f, &iter, fence)
++	dma_fence_unwrap_for_each(f, fence)
+ 		++num_fences;
+ 
+ 	if (num_fences > 0) {
+@@ -523,7 +522,7 @@ static long dma_buf_import_sync_file(struct dma_buf *dmabuf,
+ 
+ 		ret = dma_resv_reserve_fences(dmabuf->resv, num_fences);
+ 		if (!ret) {
+-			dma_fence_unwrap_for_each(f, &iter, fence)
++			dma_fence_unwrap_for_each(f, fence)
+ 				dma_resv_add_fence(dmabuf->resv, f, usage);
+ 		}
+ 
+diff --git a/drivers/dma-buf/dma-fence-unwrap.c b/drivers/dma-buf/dma-fence-unwrap.c
+index 120fe0c..845a6fc 100644
+--- a/drivers/dma-buf/dma-fence-unwrap.c
++++ b/drivers/dma-buf/dma-fence-unwrap.c
+@@ -15,52 +15,54 @@
+ #include <linux/sort.h>
+ 
+ /* Internal helper to start new array iteration, don't use directly */
+-static struct dma_fence *
+-__dma_fence_unwrap_array(struct dma_fence_unwrap *cursor)
++static void __dma_fence_unwrap_array(struct dma_fence_unwrap *cursor,
++				     struct dma_fence **fence)
+ {
+ 	cursor->array = dma_fence_chain_contained(cursor->chain);
+ 	cursor->index = 0;
+-	return dma_fence_array_first(cursor->array);
++	*fence = dma_fence_array_first(cursor->array);
+ }
+ 
+ /**
+  * dma_fence_unwrap_first - return the first fence from fence containers
+  * @head: the entrypoint into the containers
+- * @cursor: current position inside the containers
++ * @fence: pointer to the resulting fence
+  *
+  * Unwraps potential dma_fence_chain/dma_fence_array containers and return the
+- * first fence.
++ * initialized cursor structure.
+  */
+-struct dma_fence *dma_fence_unwrap_first(struct dma_fence *head,
+-					 struct dma_fence_unwrap *cursor)
++struct dma_fence_unwrap dma_fence_unwrap_first(struct dma_fence *head,
++					       struct dma_fence **fence)
+ {
+-	cursor->chain = dma_fence_get(head);
+-	return __dma_fence_unwrap_array(cursor);
++	struct dma_fence_unwrap tmp;
++
++	tmp.chain = dma_fence_get(head);
++	__dma_fence_unwrap_array(&tmp, fence);
++	return tmp;
+ }
+ EXPORT_SYMBOL_GPL(dma_fence_unwrap_first);
+ 
+ /**
+  * dma_fence_unwrap_next - return the next fence from a fence containers
+  * @cursor: current position inside the containers
++ * @fence: pointer to the resulting fence
+  *
+- * Continue unwrapping the dma_fence_chain/dma_fence_array containers and return
+- * the next fence from them.
++ * Continue unwrapping the dma_fence_chain/dma_fence_array containers and update
++ * the pointer to the resulting fence.
+  */
+-struct dma_fence *dma_fence_unwrap_next(struct dma_fence_unwrap *cursor)
++void dma_fence_unwrap_next(struct dma_fence_unwrap *cursor,
++			   struct dma_fence **fence)
+ {
+-	struct dma_fence *tmp;
+-
+ 	++cursor->index;
+-	tmp = dma_fence_array_next(cursor->array, cursor->index);
+-	if (tmp)
+-		return tmp;
++	*fence = dma_fence_array_next(cursor->array, cursor->index);
++	if (*fence)
++		return;
+ 
+ 	cursor->chain = dma_fence_chain_walk(cursor->chain);
+-	return __dma_fence_unwrap_array(cursor);
++	__dma_fence_unwrap_array(cursor, fence);
+ }
+ EXPORT_SYMBOL_GPL(dma_fence_unwrap_next);
+ 
+-
+ static int fence_cmp(const void *_a, const void *_b)
+ {
+ 	struct dma_fence *a = *(struct dma_fence **)_a;
+@@ -119,8 +121,7 @@ EXPORT_SYMBOL_GPL(dma_fence_dedup_array);
+ 
+ /* Implementation for the dma_fence_merge() marco, don't use directly */
+ struct dma_fence *__dma_fence_unwrap_merge(size_t num_fences,
+-					   struct dma_fence **fences,
+-					   struct dma_fence_unwrap *iter)
++					   struct dma_fence **fences)
+ {
+ 	struct dma_fence *tmp, *unsignaled = NULL, **array;
+ 	struct dma_fence_array *result;
+@@ -130,7 +131,7 @@ struct dma_fence *__dma_fence_unwrap_merge(size_t num_fences,
+ 	count = 0;
+ 	timestamp = ns_to_ktime(0);
+ 	for (i = 0; i < num_fences; ++i) {
+-		dma_fence_unwrap_for_each(tmp, &iter[i], fences[i]) {
++		dma_fence_unwrap_for_each(tmp, fences[i]) {
+ 			if (!dma_fence_is_signaled(tmp)) {
+ 				dma_fence_put(unsignaled);
+ 				unsignaled = dma_fence_get(tmp);
+@@ -164,7 +165,7 @@ struct dma_fence *__dma_fence_unwrap_merge(size_t num_fences,
+ 
+ 	count = 0;
+ 	for (i = 0; i < num_fences; ++i) {
+-		dma_fence_unwrap_for_each(tmp, &iter[i], fences[i]) {
++		dma_fence_unwrap_for_each(tmp, fences[i]) {
+ 			if (!dma_fence_is_signaled(tmp)) {
+ 				array[count++] = dma_fence_get(tmp);
+ 			} else {
+diff --git a/drivers/dma-buf/st-dma-fence-unwrap.c b/drivers/dma-buf/st-dma-fence-unwrap.c
+index dbebc30..2032209 100644
+--- a/drivers/dma-buf/st-dma-fence-unwrap.c
++++ b/drivers/dma-buf/st-dma-fence-unwrap.c
+@@ -117,7 +117,6 @@ static void test_sanitycheck(struct kunit *test)
+ static void test_unwrap_array(struct kunit *test)
+ {
+ 	struct dma_fence *fence, *f1, *f2, *array;
+-	struct dma_fence_unwrap iter;
+ 
+ 	f1 = mock_fence();
+ 	KUNIT_ASSERT_NOT_NULL(test, f1);
+@@ -136,7 +135,7 @@ static void test_unwrap_array(struct kunit *test)
+ 	array = mock_array(2, f1, f2);
+ 	KUNIT_ASSERT_NOT_NULL(test, array);
+ 
+-	dma_fence_unwrap_for_each(fence, &iter, array) {
++	dma_fence_unwrap_for_each(fence, array) {
+ 		if (fence == f1) {
+ 			f1 = NULL;
+ 		} else if (fence == f2) {
+@@ -155,7 +154,6 @@ static void test_unwrap_array(struct kunit *test)
+ static void test_unwrap_chain(struct kunit *test)
+ {
+ 	struct dma_fence *fence, *f1, *f2, *chain;
+-	struct dma_fence_unwrap iter;
+ 
+ 	f1 = mock_fence();
+ 	KUNIT_ASSERT_NOT_NULL(test, f1);
+@@ -174,7 +172,7 @@ static void test_unwrap_chain(struct kunit *test)
+ 	chain = mock_chain(f1, f2);
+ 	KUNIT_ASSERT_NOT_NULL(test, chain);
+ 
+-	dma_fence_unwrap_for_each(fence, &iter, chain) {
++	dma_fence_unwrap_for_each(fence, chain) {
+ 		if (fence == f1) {
+ 			f1 = NULL;
+ 		} else if (fence == f2) {
+@@ -193,7 +191,6 @@ static void test_unwrap_chain(struct kunit *test)
+ static void test_unwrap_chain_array(struct kunit *test)
+ {
+ 	struct dma_fence *fence, *f1, *f2, *array, *chain;
+-	struct dma_fence_unwrap iter;
+ 
+ 	f1 = mock_fence();
+ 	KUNIT_ASSERT_NOT_NULL(test, f1);
+@@ -215,7 +212,7 @@ static void test_unwrap_chain_array(struct kunit *test)
+ 	chain = mock_chain(NULL, array);
+ 	KUNIT_ASSERT_NOT_NULL(test, chain);
+ 
+-	dma_fence_unwrap_for_each(fence, &iter, chain) {
++	dma_fence_unwrap_for_each(fence, chain) {
+ 		if (fence == f1) {
+ 			f1 = NULL;
+ 		} else if (fence == f2) {
+@@ -234,7 +231,6 @@ static void test_unwrap_chain_array(struct kunit *test)
+ static void test_unwrap_merge(struct kunit *test)
+ {
+ 	struct dma_fence *fence, *f1, *f2, *f3;
+-	struct dma_fence_unwrap iter;
+ 
+ 	f1 = mock_fence();
+ 	KUNIT_ASSERT_NOT_NULL(test, f1);
+@@ -255,7 +251,7 @@ static void test_unwrap_merge(struct kunit *test)
+ 		goto error_put_f2;
+ 	}
+ 
+-	dma_fence_unwrap_for_each(fence, &iter, f3) {
++	dma_fence_unwrap_for_each(fence, f3) {
+ 		if (fence == f1) {
+ 			dma_fence_put(f1);
+ 			f1 = NULL;
+@@ -280,7 +276,6 @@ error_put_f1:
+ static void test_unwrap_merge_duplicate(struct kunit *test)
+ {
+ 	struct dma_fence *fence, *f1, *f2;
+-	struct dma_fence_unwrap iter;
+ 
+ 	f1 = mock_fence();
+ 	KUNIT_ASSERT_NOT_NULL(test, f1);
+@@ -293,7 +288,7 @@ static void test_unwrap_merge_duplicate(struct kunit *test)
+ 		goto error_put_f1;
+ 	}
+ 
+-	dma_fence_unwrap_for_each(fence, &iter, f2) {
++	dma_fence_unwrap_for_each(fence, f2) {
+ 		if (fence == f1) {
+ 			dma_fence_put(f1);
+ 			f1 = NULL;
+@@ -313,7 +308,6 @@ error_put_f1:
+ static void test_unwrap_merge_seqno(struct kunit *test)
+ {
+ 	struct dma_fence *fence, *f1, *f2, *f3, *f4;
+-	struct dma_fence_unwrap iter;
+ 	u64 ctx[2];
+ 
+ 	ctx[0] = dma_fence_context_alloc(1);
+@@ -346,7 +340,7 @@ static void test_unwrap_merge_seqno(struct kunit *test)
+ 		goto error_put_f3;
+ 	}
+ 
+-	dma_fence_unwrap_for_each(fence, &iter, f4) {
++	dma_fence_unwrap_for_each(fence, f4) {
+ 		if (fence == f3 && f2) {
+ 			dma_fence_put(f3);
+ 			f3 = NULL;
+@@ -382,7 +376,6 @@ static void test_dedup_empty(struct kunit *test)
+ static void test_unwrap_merge_order(struct kunit *test)
+ {
+ 	struct dma_fence *fence, *f1, *f2, *a1, *a2, *c1, *c2;
+-	struct dma_fence_unwrap iter;
+ 
+ 	f1 = mock_fence();
+ 	KUNIT_ASSERT_NOT_NULL(test, f1);
+@@ -419,7 +412,7 @@ static void test_unwrap_merge_order(struct kunit *test)
+ 	 */
+ 	a2 = dma_fence_unwrap_merge(a1, c2);
+ 
+-	dma_fence_unwrap_for_each(fence, &iter, a2) {
++	dma_fence_unwrap_for_each(fence, a2) {
+ 		if (fence == f1) {
+ 			f1 = NULL;
+ 			if (!f2)
+@@ -437,7 +430,7 @@ static void test_unwrap_merge_order(struct kunit *test)
+ 		KUNIT_FAIL(test, "Not all fences seen!");
+ 
+ 	dma_fence_put(a2);
+-	return;
++	dma_fence_put(c2);
+ 
+ error_put_a1:
+ 	dma_fence_put(a1);
+@@ -445,8 +438,7 @@ error_put_a1:
+ 
+ static void test_unwrap_merge_complex(struct kunit *test)
+ {
+-	struct dma_fence *fence, *f1, *f2, *f3, *f4, *f5;
+-	struct dma_fence_unwrap iter;
++	struct dma_fence *fence, *f1, *f2, *f3, *f4, *f5, *stub;
+ 
+ 	f1 = mock_fence();
+ 	KUNIT_ASSERT_NOT_NULL(test, f1);
+@@ -475,13 +467,15 @@ static void test_unwrap_merge_complex(struct kunit *test)
+ 	}
+ 
+ 	/* Signaled fences should be filtered, the two arrays merged. */
+-	f5 = dma_fence_unwrap_merge(f3, f4, dma_fence_get_stub());
++	stub = dma_fence_get_stub();
++	f5 = dma_fence_unwrap_merge(f3, f4, stub);
++	dma_fence_put(stub);
+ 	if (!f5) {
+ 		KUNIT_FAIL(test, "Failed to merge fences");
+ 		goto error_put_f4;
+ 	}
+ 
+-	dma_fence_unwrap_for_each(fence, &iter, f5) {
++	dma_fence_unwrap_for_each(fence, f5) {
+ 		if (fence == f1) {
+ 			dma_fence_put(f1);
+ 			f1 = NULL;
+@@ -510,7 +504,6 @@ error_put_f1:
+ static void test_unwrap_merge_complex_seqno(struct kunit *test)
+ {
+ 	struct dma_fence *fence, *f1, *f2, *f3, *f4, *f5, *f6, *f7;
+-	struct dma_fence_unwrap iter;
+ 	u64 ctx[2];
+ 
+ 	ctx[0] = dma_fence_context_alloc(1);
+@@ -563,7 +556,7 @@ static void test_unwrap_merge_complex_seqno(struct kunit *test)
+ 		goto error_put_f6;
+ 	}
+ 
+-	dma_fence_unwrap_for_each(fence, &iter, f7) {
++	dma_fence_unwrap_for_each(fence, f7) {
+ 		if (fence == f1 && f4) {
+ 			dma_fence_put(f1);
+ 			f1 = NULL;
+diff --git a/drivers/dma-buf/sync_file.c b/drivers/dma-buf/sync_file.c
+index 2166bbd..51e4edb 100644
+--- a/drivers/dma-buf/sync_file.c
++++ b/drivers/dma-buf/sync_file.c
+@@ -296,7 +296,6 @@ static long sync_file_ioctl_fence_info(struct sync_file *sync_file,
+ 				       unsigned long arg)
+ {
+ 	struct sync_fence_info *fence_info = NULL;
+-	struct dma_fence_unwrap iter;
+ 	struct sync_file_info info;
+ 	unsigned int num_fences;
+ 	struct dma_fence *fence;
+@@ -310,7 +309,7 @@ static long sync_file_ioctl_fence_info(struct sync_file *sync_file,
+ 		return -EINVAL;
+ 
+ 	num_fences = 0;
+-	dma_fence_unwrap_for_each(fence, &iter, sync_file->fence)
++	dma_fence_unwrap_for_each(fence, sync_file->fence)
+ 		++num_fences;
+ 
+ 	/*
+@@ -335,7 +334,7 @@ static long sync_file_ioctl_fence_info(struct sync_file *sync_file,
+ 		return -ENOMEM;
+ 
+ 	num_fences = 0;
+-	dma_fence_unwrap_for_each(fence, &iter, sync_file->fence) {
++	dma_fence_unwrap_for_each(fence, sync_file->fence) {
+ 		int status;
+ 
+ 		status = sync_fill_fence_info(fence, &fence_info[num_fences++]);
+diff --git a/drivers/gpio/gpiolib-of.c b/drivers/gpio/gpiolib-of.c
+index f36e4b1..77d0bb0 100644
+--- a/drivers/gpio/gpiolib-of.c
++++ b/drivers/gpio/gpiolib-of.c
+@@ -248,6 +248,14 @@ static void of_gpio_try_fixup_polarity(const struct device_node *np,
+ 		 * compatible.
+ 		 */
+ 		{ "sdw10217201000",	"powerdown-gpios", false },
++#endif
++#if IS_ENABLED(CONFIG_DRM_PANEL_SYNAPTICS_R63353)
++		/*
++		 * The reset line of the Sharp LS068B3SX02 panel is active
++		 * low, but the DTS of the BSH SMM S2 boards incorrectly
++		 * specified it as active high.
++		 */
++		{ "sharp,ls068b3sx02",	"reset-gpios",	false },
+ #endif
+ 	};
+ 	unsigned int i;
+diff --git a/drivers/gpu/drm/amd/amdgpu/amdgpu_userq_fence.c b/drivers/gpu/drm/amd/amdgpu/amdgpu_userq_fence.c
+index ac66b83..d7b6bec 100644
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_userq_fence.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_userq_fence.c
+@@ -644,7 +644,6 @@ amdgpu_userq_wait_count_fences(struct drm_file *filp,
+ 			       struct drm_gem_object **gobj_read)
+ {
+ 	int num_read_bo_handles, num_write_bo_handles;
+-	struct dma_fence_unwrap iter;
+ 	struct dma_fence *fence, *f;
+ 	unsigned int num_fences = 0;
+ 	struct drm_exec exec;
+@@ -664,7 +663,7 @@ amdgpu_userq_wait_count_fences(struct drm_file *filp,
+ 		if (r)
+ 			return r;
+ 
+-		dma_fence_unwrap_for_each(f, &iter, fence)
++		dma_fence_unwrap_for_each(f, fence)
+ 			num_fences++;
+ 
+ 		dma_fence_put(fence);
+@@ -759,7 +758,6 @@ amdgpu_userq_wait_return_fence_info(struct drm_device *dev, struct drm_file *fil
+ 	int num_read_bo_handles, num_write_bo_handles;
+ 	struct amdgpu_usermode_queue *waitq;
+ 	struct dma_fence **fences, *fence, *f;
+-	struct dma_fence_unwrap iter;
+ 	int num_points, num_syncobj;
+ 	unsigned int num_fences = 0;
+ 	struct drm_exec exec;
+@@ -785,7 +783,7 @@ amdgpu_userq_wait_return_fence_info(struct drm_device *dev, struct drm_file *fil
+ 		if (r)
+ 			goto free_fences;
+ 
+-		dma_fence_unwrap_for_each(f, &iter, fence) {
++		dma_fence_unwrap_for_each(f, fence) {
+ 			r = amdgpu_userq_wait_add_fence(wait_info, fences,
+ 							&num_fences, f);
+ 			if (r) {
+diff --git a/drivers/gpu/drm/bridge/analogix/analogix_dp_core.c b/drivers/gpu/drm/bridge/analogix/analogix_dp_core.c
+index 8bccd20..c35526d 100644
+--- a/drivers/gpu/drm/bridge/analogix/analogix_dp_core.c
++++ b/drivers/gpu/drm/bridge/analogix/analogix_dp_core.c
+@@ -997,9 +997,7 @@ static int analogix_dp_set_bridge(struct analogix_dp_device *dp)
+ 
+ 	pm_runtime_get_sync(dp->dev);
+ 
+-	ret = analogix_dp_init_analog_func(dp);
+-	if (ret)
+-		return ret;
++	analogix_dp_init_analog_func(dp);
+ 
+ 	/*
+ 	 * According to DP spec v1.3 chap 3.5.1.2 Link Training,
+diff --git a/drivers/gpu/drm/bridge/analogix/analogix_dp_core.h b/drivers/gpu/drm/bridge/analogix/analogix_dp_core.h
+index 4560597..440007e 100644
+--- a/drivers/gpu/drm/bridge/analogix/analogix_dp_core.h
++++ b/drivers/gpu/drm/bridge/analogix/analogix_dp_core.h
+@@ -192,7 +192,7 @@ void analogix_dp_set_pll_power_down(struct analogix_dp_device *dp, bool enable);
+ void analogix_dp_set_analog_power_down(struct analogix_dp_device *dp,
+ 				       enum analog_power_block block,
+ 				       bool enable);
+-int analogix_dp_init_analog_func(struct analogix_dp_device *dp);
++void analogix_dp_init_analog_func(struct analogix_dp_device *dp);
+ void analogix_dp_init_hpd(struct analogix_dp_device *dp);
+ void analogix_dp_force_hpd(struct analogix_dp_device *dp);
+ enum dp_irq_type analogix_dp_get_irq_type(struct analogix_dp_device *dp);
+diff --git a/drivers/gpu/drm/bridge/analogix/analogix_dp_reg.c b/drivers/gpu/drm/bridge/analogix/analogix_dp_reg.c
+index c1344a3..ac8efd3 100644
+--- a/drivers/gpu/drm/bridge/analogix/analogix_dp_reg.c
++++ b/drivers/gpu/drm/bridge/analogix/analogix_dp_reg.c
+@@ -71,7 +71,7 @@ void analogix_dp_init_analog_param(struct analogix_dp_device *dp)
+ 	reg = SEL_24M | TX_DVDD_BIT_1_0625V;
+ 	writel(reg, dp->reg_base + ANALOGIX_DP_ANALOG_CTL_2);
+ 
+-	if (dp->plat_data && analogix_dp_is_rockchip(dp->plat_data->dev_type)) {
++	if (analogix_dp_is_rockchip(dp->plat_data->dev_type)) {
+ 		reg = REF_CLK_24M;
+ 		if (dp->plat_data->dev_type == RK3288_DP)
+ 			reg ^= REF_CLK_MASK;
+@@ -122,7 +122,7 @@ void analogix_dp_reset(struct analogix_dp_device *dp)
+ 	analogix_dp_stop_video(dp);
+ 	analogix_dp_enable_video_mute(dp, 0);
+ 
+-	if (dp->plat_data && analogix_dp_is_rockchip(dp->plat_data->dev_type))
++	if (analogix_dp_is_rockchip(dp->plat_data->dev_type))
+ 		reg = RK_VID_CAP_FUNC_EN_N | RK_VID_FIFO_FUNC_EN_N |
+ 			SW_FUNC_EN_N;
+ 	else
+@@ -232,7 +232,7 @@ void analogix_dp_set_pll_power_down(struct analogix_dp_device *dp, bool enable)
+ 	u32 mask = DP_PLL_PD;
+ 	u32 pd_addr = ANALOGIX_DP_PLL_CTL;
+ 
+-	if (dp->plat_data && analogix_dp_is_rockchip(dp->plat_data->dev_type)) {
++	if (analogix_dp_is_rockchip(dp->plat_data->dev_type)) {
+ 		pd_addr = ANALOGIX_DP_PD;
+ 		mask = RK_PLL_PD;
+ 	}
+@@ -253,12 +253,12 @@ void analogix_dp_set_analog_power_down(struct analogix_dp_device *dp,
+ 	u32 phy_pd_addr = ANALOGIX_DP_PHY_PD;
+ 	u32 mask;
+ 
+-	if (dp->plat_data && analogix_dp_is_rockchip(dp->plat_data->dev_type))
++	if (analogix_dp_is_rockchip(dp->plat_data->dev_type))
+ 		phy_pd_addr = ANALOGIX_DP_PD;
+ 
+ 	switch (block) {
+ 	case AUX_BLOCK:
+-		if (dp->plat_data && analogix_dp_is_rockchip(dp->plat_data->dev_type))
++		if (analogix_dp_is_rockchip(dp->plat_data->dev_type))
+ 			mask = RK_AUX_PD;
+ 		else
+ 			mask = AUX_PD;
+@@ -316,7 +316,7 @@ void analogix_dp_set_analog_power_down(struct analogix_dp_device *dp,
+ 		 * to power off everything instead of DP_PHY_PD in
+ 		 * Rockchip
+ 		 */
+-		if (dp->plat_data && analogix_dp_is_rockchip(dp->plat_data->dev_type))
++		if (analogix_dp_is_rockchip(dp->plat_data->dev_type))
+ 			mask = DP_INC_BG;
+ 		else
+ 			mask = DP_PHY_PD;
+@@ -328,7 +328,7 @@ void analogix_dp_set_analog_power_down(struct analogix_dp_device *dp,
+ 			reg &= ~mask;
+ 
+ 		writel(reg, dp->reg_base + phy_pd_addr);
+-		if (dp->plat_data && analogix_dp_is_rockchip(dp->plat_data->dev_type))
++		if (analogix_dp_is_rockchip(dp->plat_data->dev_type))
+ 			usleep_range(10, 15);
+ 		break;
+ 	case POWER_ALL:
+@@ -351,7 +351,7 @@ void analogix_dp_set_analog_power_down(struct analogix_dp_device *dp,
+ 	}
+ }
+ 
+-int analogix_dp_init_analog_func(struct analogix_dp_device *dp)
++void analogix_dp_init_analog_func(struct analogix_dp_device *dp)
+ {
+ 	u32 reg;
+ 
+@@ -372,7 +372,6 @@ int analogix_dp_init_analog_func(struct analogix_dp_device *dp)
+ 	reg &= ~(SERDES_FIFO_FUNC_EN_N | LS_CLK_DOMAIN_FUNC_EN_N
+ 		| AUX_FUNC_EN_N);
+ 	writel(reg, dp->reg_base + ANALOGIX_DP_FUNC_EN_2);
+-	return 0;
+ }
+ 
+ void analogix_dp_clear_hotplug_interrupts(struct analogix_dp_device *dp)
+@@ -464,7 +463,7 @@ void analogix_dp_init_aux(struct analogix_dp_device *dp)
+ 	analogix_dp_reset_aux(dp);
+ 
+ 	/* AUX_BIT_PERIOD_EXPECTED_DELAY doesn't apply to Rockchip IP */
+-	if (dp->plat_data && analogix_dp_is_rockchip(dp->plat_data->dev_type))
++	if (analogix_dp_is_rockchip(dp->plat_data->dev_type))
+ 		reg = 0;
+ 	else
+ 		reg = AUX_BIT_PERIOD_EXPECTED_DELAY(3);
+@@ -836,7 +835,7 @@ void analogix_dp_config_video_slave_mode(struct analogix_dp_device *dp)
+ 	u32 reg;
+ 
+ 	reg = readl(dp->reg_base + ANALOGIX_DP_FUNC_EN_1);
+-	if (dp->plat_data && analogix_dp_is_rockchip(dp->plat_data->dev_type)) {
++	if (analogix_dp_is_rockchip(dp->plat_data->dev_type)) {
+ 		reg &= ~(RK_VID_CAP_FUNC_EN_N | RK_VID_FIFO_FUNC_EN_N);
+ 	} else {
+ 		reg &= ~(MASTER_VID_FUNC_EN_N | SLAVE_VID_FUNC_EN_N);
+diff --git a/drivers/gpu/drm/drm_displayid_internal.h b/drivers/gpu/drm/drm_displayid_internal.h
+index ef7e6c9..e977785 100644
+--- a/drivers/gpu/drm/drm_displayid_internal.h
++++ b/drivers/gpu/drm/drm_displayid_internal.h
+@@ -169,6 +169,20 @@ struct displayid_display_params_block {
+ #define DISPLAYID_VESA_MSO_OVERLAP	GENMASK(3, 0)
+ #define DISPLAYID_VESA_MSO_MODE		GENMASK(6, 5)
+ 
++/*
++ * DisplayID v2r0 §4.9 - Dynamic Video Timing Range Limits Block
++ * num_bytes must be 9, rev bits [7:1] must be zero.
++ * When rev bits [2:0] are nonzero, max_vfreq is a 10-bit value
++ * formed by max_vfreq_lo and bits [1:0] of max_vfreq_hi_flags.
++ */
++struct displayid_dynamic_video_timing_block {
++	struct displayid_block base;
++	u8 reserved[6];
++	u8 min_vfreq;
++	u8 max_vfreq_lo;
++	u8 max_vfreq_hi_flags;
++} __packed;
++
+ struct displayid_vesa_vendor_specific_block {
+ 	struct displayid_block base;
+ 	u8 oui[3];
+diff --git a/drivers/gpu/drm/drm_edid.c b/drivers/gpu/drm/drm_edid.c
+index b8f882a..cb1e9e5 100644
+--- a/drivers/gpu/drm/drm_edid.c
++++ b/drivers/gpu/drm/drm_edid.c
+@@ -6719,6 +6719,70 @@ void get_monitor_range(const struct detailed_timing *timing, void *c)
+ 	}
+ }
+ 
++static bool
++displayid_is_dynamic_video_timing_block(const struct displayid_iter *iter,
++					const struct displayid_block *block)
++{
++	return displayid_version(iter) == DISPLAY_ID_STRUCTURE_VER_20 &&
++		block->tag == DATA_BLOCK_2_DYNAMIC_VIDEO_TIMING;
++}
++
++static void
++displayid_parse_dynamic_video_timing(struct drm_connector *connector,
++				     const struct displayid_block *block)
++{
++	const struct displayid_dynamic_video_timing_block *dvt =
++		(const struct displayid_dynamic_video_timing_block *)block;
++	struct drm_display_info *info = &connector->display_info;
++	u16 min_vfreq, max_vfreq;
++
++	/* Already populated from classic EDID descriptor */
++	if (info->monitor_range.min_vfreq && info->monitor_range.max_vfreq)
++		return;
++
++	/* Specification requires exactly 9 payload bytes */
++	if (block->num_bytes != 9)
++		return;
++
++	/* Specification requires rev bits [7:1] to be zero */
++	if (block->rev & 0xFE)
++		return;
++
++	min_vfreq = dvt->min_vfreq;
++
++	/* rev bits [2:0] nonzero: max_vfreq is a 10-bit value */
++	if (block->rev & 0x07)
++		max_vfreq = dvt->max_vfreq_lo | ((u16)(dvt->max_vfreq_hi_flags & 0x3) << 8);
++	else
++		max_vfreq = dvt->max_vfreq_lo;
++
++	if (!min_vfreq || !max_vfreq)
++		return;
++
++	info->monitor_range.min_vfreq = min_vfreq;
++	info->monitor_range.max_vfreq = max_vfreq;
++
++	drm_dbg_kms(connector->dev,
++		    "[CONNECTOR:%d:%s] DisplayID dynamic video timing range: %u-%u Hz\n",
++		    connector->base.id, connector->name,
++		    min_vfreq, max_vfreq);
++}
++
++static void
++drm_get_monitor_range_displayid(struct drm_connector *connector,
++				const struct drm_edid *drm_edid)
++{
++	const struct displayid_block *block;
++	struct displayid_iter iter;
++
++	displayid_iter_edid_begin(drm_edid, &iter);
++	displayid_iter_for_each(block, &iter) {
++		if (displayid_is_dynamic_video_timing_block(&iter, block))
++			displayid_parse_dynamic_video_timing(connector, block);
++	}
++	displayid_iter_end(&iter);
++}
++
+ static void drm_get_monitor_range(struct drm_connector *connector,
+ 				  const struct drm_edid *drm_edid)
+ {
+@@ -6957,10 +7021,8 @@ static void update_display_info(struct drm_connector *connector,
+ 	info->height_mm = edid->height_cm * 10;
+ 
+ 	drm_get_monitor_range(connector, drm_edid);
+-
+ 	if (edid->revision < 3)
+ 		goto out;
+-
+ 	if (!drm_edid_is_digital(drm_edid))
+ 		goto out;
+ 
+@@ -7023,6 +7085,7 @@ static void update_display_info(struct drm_connector *connector,
+ 		info->color_formats |= BIT(DRM_OUTPUT_COLOR_FORMAT_YCBCR422);
+ 
+ 	drm_update_mso(connector, drm_edid);
++	drm_get_monitor_range_displayid(connector, drm_edid);
+ 
+ out:
+ 	if (drm_edid_has_internal_quirk(connector, EDID_QUIRK_NON_DESKTOP)) {
+diff --git a/drivers/gpu/drm/drm_mode_config.c b/drivers/gpu/drm/drm_mode_config.c
+index 0d81442..fb05126 100644
+--- a/drivers/gpu/drm/drm_mode_config.c
++++ b/drivers/gpu/drm/drm_mode_config.c
+@@ -888,16 +888,30 @@ static void validate_blend_mode_for_alpha_formats(struct drm_plane *plane)
+ 		return;
+ 
+ 	for (i = 0; i < plane->format_count; i++) {
+-		fmt = drm_format_info(plane->format_types[i]);
+-		if (fmt->has_alpha) {
++		fmt = __drm_format_info(plane->format_types[i]);
++		if (fmt && fmt->has_alpha) {
+ 			drm_warn(plane->dev,
+-				 "[PLANE:%d:%s] pixel format with alpha exposed but blend mode not setup. Please fix.\n",
++				 "[PLANE:%d:%s] pixel format with alpha exposed but blend mode not setup\n",
+ 				 plane->base.id, plane->name);
+ 			break;
+ 		}
+ 	}
+ }
+ 
++static void validate_plane_formats(struct drm_plane *plane)
++{
++	u32 i;
++
++	for (i = 0; i < plane->format_count; i++) {
++		if (!__drm_format_info(plane->format_types[i])) {
++			drm_warn(plane->dev,
++				 "[PLANE:%d:%s] unknown pixel format %p4cc\n",
++				 plane->base.id, plane->name,
++				 &plane->format_types[i]);
++		}
++	}
++}
++
+ void drm_mode_config_validate(struct drm_device *dev)
+ {
+ 	struct drm_encoder *encoder;
+@@ -957,6 +971,7 @@ void drm_mode_config_validate(struct drm_device *dev)
+ 		if (plane->type == DRM_PLANE_TYPE_PRIMARY)
+ 			num_primary++;
+ 
++		validate_plane_formats(plane);
+ 		validate_blend_mode_for_alpha_formats(plane);
+ 	}
+ 
+diff --git a/drivers/gpu/drm/imagination/pvr_gem.c b/drivers/gpu/drm/imagination/pvr_gem.c
+index d8660d6..01b8e08 100644
+--- a/drivers/gpu/drm/imagination/pvr_gem.c
++++ b/drivers/gpu/drm/imagination/pvr_gem.c
+@@ -275,34 +275,6 @@ pvr_gem_object_vunmap(struct pvr_gem_object *pvr_obj)
+ 	dma_resv_unlock(obj->resv);
+ }
+ 
+-/**
+- * pvr_gem_object_zero() - Zeroes the physical memory behind an object.
+- * @pvr_obj: Target PowerVR GEM object.
+- *
+- * Return:
+- *  * 0 on success, or
+- *  * Any error encountered while attempting to map @pvr_obj to the CPU (see
+- *    pvr_gem_object_vmap()).
+- */
+-static int
+-pvr_gem_object_zero(struct pvr_gem_object *pvr_obj)
+-{
+-	void *cpu_ptr;
+-
+-	cpu_ptr = pvr_gem_object_vmap(pvr_obj);
+-	if (IS_ERR(cpu_ptr))
+-		return PTR_ERR(cpu_ptr);
+-
+-	memset(cpu_ptr, 0, pvr_gem_object_size(pvr_obj));
+-
+-	/* Make sure the zero-ing is done before vumap-ing the object. */
+-	wmb();
+-
+-	pvr_gem_object_vunmap(pvr_obj);
+-
+-	return 0;
+-}
+-
+ /**
+  * pvr_gem_create_object() - Allocate and pre-initializes a pvr_gem_object
+  * @drm_dev: DRM device creating this object.
+@@ -378,12 +350,6 @@ pvr_gem_object_create(struct pvr_device *pvr_dev, size_t size, u64 flags)
+ 
+ 	dma_sync_sgtable_for_device(drm_dev->dev, sgt, DMA_BIDIRECTIONAL);
+ 
+-	/*
+-	 * Do this last because pvr_gem_object_zero() requires a fully
+-	 * configured instance of struct pvr_gem_object.
+-	 */
+-	pvr_gem_object_zero(pvr_obj);
+-
+ 	return pvr_obj;
+ 
+ err_shmem_object_free:
+diff --git a/drivers/gpu/drm/imagination/pvr_sync.c b/drivers/gpu/drm/imagination/pvr_sync.c
+index 936f840..ef63100 100644
+--- a/drivers/gpu/drm/imagination/pvr_sync.c
++++ b/drivers/gpu/drm/imagination/pvr_sync.c
+@@ -205,12 +205,11 @@ pvr_sync_signal_array_push_fences(struct xarray *array)
+ static int
+ pvr_sync_add_dep_to_job(struct drm_sched_job *job, struct dma_fence *f)
+ {
+-	struct dma_fence_unwrap iter;
+ 	u32 native_fence_count = 0;
+ 	struct dma_fence *uf;
+ 	int err = 0;
+ 
+-	dma_fence_unwrap_for_each(uf, &iter, f) {
++	dma_fence_unwrap_for_each(uf, f) {
+ 		if (pvr_queue_fence_is_native(uf))
+ 			native_fence_count++;
+ 	}
+@@ -219,14 +218,7 @@ pvr_sync_add_dep_to_job(struct drm_sched_job *job, struct dma_fence *f)
+ 	if (!native_fence_count)
+ 		return drm_sched_job_add_dependency(job, f);
+ 
+-	dma_fence_unwrap_for_each(uf, &iter, f) {
+-		/* There's no dma_fence_unwrap_stop() helper cleaning up the refs
+-		 * owned by dma_fence_unwrap(), so let's just iterate over all
+-		 * entries without doing anything when something failed.
+-		 */
+-		if (err)
+-			continue;
+-
++	dma_fence_unwrap_for_each(uf, f) {
+ 		if (pvr_queue_fence_is_native(uf)) {
+ 			struct drm_sched_fence *s_fence = to_drm_sched_fence(uf);
+ 
+@@ -238,6 +230,8 @@ pvr_sync_add_dep_to_job(struct drm_sched_job *job, struct dma_fence *f)
+ 		} else {
+ 			err = drm_sched_job_add_dependency(job, dma_fence_get(uf));
+ 		}
++		if (err)
++			break;
+ 	}
+ 
+ 	dma_fence_put(f);
+diff --git a/drivers/gpu/drm/nouveau/dispnv04/dfp.c b/drivers/gpu/drm/nouveau/dispnv04/dfp.c
+index 00eb2aa..33b5a33 100644
+--- a/drivers/gpu/drm/nouveau/dispnv04/dfp.c
++++ b/drivers/gpu/drm/nouveau/dispnv04/dfp.c
+@@ -485,16 +485,13 @@ static void nv04_dfp_commit(struct drm_encoder *encoder)
+ 
+ static void nv04_dfp_update_backlight(struct drm_encoder *encoder, int mode)
+ {
+-#ifdef __powerpc__
+ 	struct drm_device *dev = encoder->dev;
+ 	struct nvif_object *device = &nouveau_drm(dev)->client.device.object;
+-	struct pci_dev *pdev = to_pci_dev(dev->dev);
+ 
+ 	/* BIOS scripts usually take care of the backlight, thanks
+ 	 * Apple for your consistency.
+ 	 */
+-	if (pdev->device == 0x0174 || pdev->device == 0x0179 ||
+-	    pdev->device == 0x0189 || pdev->device == 0x0329) {
++	if (nv04_display_has_apple_backlight(dev)) {
+ 		if (mode == DRM_MODE_DPMS_ON) {
+ 			nvif_mask(device, NV_PBUS_DEBUG_DUALHEAD_CTL, 1 << 31, 1 << 31);
+ 			nvif_mask(device, NV_PCRTC_GPIO_EXT, 3, 1);
+@@ -503,7 +500,6 @@ static void nv04_dfp_update_backlight(struct drm_encoder *encoder, int mode)
+ 			nvif_mask(device, NV_PCRTC_GPIO_EXT, 3, 0);
+ 		}
+ 	}
+-#endif
+ }
+ 
+ static inline bool is_powersaving_dpms(int mode)
+diff --git a/drivers/gpu/drm/nouveau/dispnv04/disp.c b/drivers/gpu/drm/nouveau/dispnv04/disp.c
+index f71199a..b4f522f 100644
+--- a/drivers/gpu/drm/nouveau/dispnv04/disp.c
++++ b/drivers/gpu/drm/nouveau/dispnv04/disp.c
+@@ -35,6 +35,24 @@
+ 
+ #include <nvif/if0004.h>
+ 
++#ifdef CONFIG_PPC_PMAC
++#include <asm/pmac_feature.h>
++#endif
++
++/* Apple GPUs whose panel backlight is a PWM in NV_PBUS_DEBUG_DUALHEAD_CTL. */
++bool
++nv04_display_has_apple_backlight(struct drm_device *dev)
++{
++#ifdef __powerpc__
++	struct pci_dev *pdev = to_pci_dev(dev->dev);
++
++	return pdev->device == 0x0174 || pdev->device == 0x0179 ||
++	       pdev->device == 0x0189 || pdev->device == 0x0329;
++#else
++	return false;
++#endif
++}
++
+ struct nouveau_connector *
+ nv04_encoder_get_connector(struct nouveau_encoder *encoder)
+ {
+@@ -74,6 +92,15 @@ nv04_display_fini(struct drm_device *dev, bool runtime, bool suspend)
+ 	if (!suspend)
+ 		return;
+ 
++	/*
++	 * The VBIOS init tables, which run on resume, reset the backlight
++	 * PWM that Open Firmware programmed. Save it to restore on resume.
++	 */
++	if (nv04_display_has_apple_backlight(dev))
++		disp->saved_backlight_pwm =
++			nvif_rd32(&drm->client.device.object,
++				  NV_PBUS_DEBUG_DUALHEAD_CTL);
++
+ 	/* Un-pin FB and cursors so they'll be evicted to system memory. */
+ 	list_for_each_entry(crtc, &dev->mode_config.crtc_list, head) {
+ 		struct drm_framebuffer *fb = crtc->primary->fb;
+@@ -126,6 +153,10 @@ nv04_display_init(struct drm_device *dev, bool resume, bool runtime)
+ 	if (!resume)
+ 		return 0;
+ 
++	if (nv04_display_has_apple_backlight(dev))
++		nvif_wr32(&drm->client.device.object, NV_PBUS_DEBUG_DUALHEAD_CTL,
++			  disp->saved_backlight_pwm);
++
+ 	/* Re-pin FB/cursors. */
+ 	list_for_each_entry(crtc, &dev->mode_config.crtc_list, head) {
+ 		struct drm_framebuffer *fb = crtc->primary->fb;
+@@ -303,5 +334,15 @@ nv04_display_create(struct drm_device *dev)
+ 
+ 	nouveau_overlay_init(dev);
+ 
++#ifdef CONFIG_PPC_PMAC
++	/*
++	 * PMAC_MB_MAY_SLEEP boards only offer PMU sleep once the video driver
++	 * says it can restore the display. Resume has only been tested on the
++	 * NV34M.
++	 */
++	if (to_pci_dev(dev->dev)->device == 0x0329)
++		pmac_call_feature(PMAC_FTR_DEVICE_CAN_WAKE, NULL, 0, 1);
++#endif
++
+ 	return 0;
+ }
+diff --git a/drivers/gpu/drm/nouveau/dispnv04/disp.h b/drivers/gpu/drm/nouveau/dispnv04/disp.h
+index 85ec0f5..2f84287 100644
+--- a/drivers/gpu/drm/nouveau/dispnv04/disp.h
++++ b/drivers/gpu/drm/nouveau/dispnv04/disp.h
+@@ -88,6 +88,7 @@ struct nv04_display {
+ 	struct nouveau_bo *image[2];
+ 	struct nvif_event flip;
+ 	struct nouveau_drm *drm;
++	u32 saved_backlight_pwm;
+ };
+ 
+ static inline struct nv04_display *
+@@ -98,6 +99,7 @@ nv04_display(struct drm_device *dev)
+ 
+ /* nv04_display.c */
+ int nv04_display_create(struct drm_device *);
++bool nv04_display_has_apple_backlight(struct drm_device *dev);
+ struct nouveau_connector *
+ nv04_encoder_get_connector(struct nouveau_encoder *nv_encoder);
+ 
+diff --git a/drivers/gpu/drm/nouveau/nouveau_abi16.c b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+index edf867c..47d19cf 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_abi16.c
++++ b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+@@ -232,15 +232,40 @@ nouveau_abi16_fini(struct nouveau_abi16 *abi16)
+ static inline int
+ getparam_dma_ib_max(struct nvif_device *device)
+ {
+-	const struct nvif_mclass dmas[] = {
+-		{ NV03_CHANNEL_DMA, 0 },
+-		{ NV10_CHANNEL_DMA, 0 },
+-		{ NV17_CHANNEL_DMA, 0 },
+-		{ NV40_CHANNEL_DMA, 0 },
++	const struct nvif_mclass hosts[] = {
++		{ BLACKWELL_CHANNEL_GPFIFO_B, 0 },
++		{ BLACKWELL_CHANNEL_GPFIFO_A, 0 },
++		{    HOPPER_CHANNEL_GPFIFO_A, 0 },
++		{    AMPERE_CHANNEL_GPFIFO_B, 0 },
++		{    AMPERE_CHANNEL_GPFIFO_A, 0 },
++		{    TURING_CHANNEL_GPFIFO_A, 0 },
++		{     VOLTA_CHANNEL_GPFIFO_A, 0 },
++		{    PASCAL_CHANNEL_GPFIFO_A, 0 },
++		{   MAXWELL_CHANNEL_GPFIFO_A, 0 },
++		{    KEPLER_CHANNEL_GPFIFO_B, 0 },
++		{    KEPLER_CHANNEL_GPFIFO_A, 0 },
++		{     FERMI_CHANNEL_GPFIFO  , 0 },
++		{       G82_CHANNEL_GPFIFO  , 0 },
++		{      NV50_CHANNEL_GPFIFO  , 0 },
++		{      NV40_CHANNEL_DMA     , 0 },
++		{      NV17_CHANNEL_DMA     , 0 },
++		{      NV10_CHANNEL_DMA     , 0 },
++		{      NV03_CHANNEL_DMA     , 0 },
+ 		{}
+ 	};
++	int cid;
++	u32 res;
+ 
+-	return nvif_mclass(&device->object, dmas) < 0 ? NV50_DMA_IB_MAX : 0;
++	cid = nvif_mclass(&device->object, hosts);
++	if (cid < 0)
++		res = NV50_CHANNEL_GPFIFO_ENTRIES_MAX_COUNT;
++	else
++		res = nouveau_channel_get_gpfifo_entries_count(hosts[cid].oclass);
++
++	if (res == 0)
++		return 0;
++
++	return res - 1;
+ }
+ 
+ int
+diff --git a/drivers/gpu/drm/nouveau/nouveau_chan.c b/drivers/gpu/drm/nouveau/nouveau_chan.c
+index a96475c..c216e94 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_chan.c
++++ b/drivers/gpu/drm/nouveau/nouveau_chan.c
+@@ -281,7 +281,7 @@ nouveau_channel_ctor(struct nouveau_cli *cli, bool priv, u64 runm,
+ 	struct nouveau_channel *chan;
+ 	const u64 plength = 0x10000;
+ 	const u64 ioffset = plength;
+-	const u64 ilength = 0x02000;
++	u64 ilength;
+ 	int cid, ret;
+ 	u64 size;
+ 
+@@ -289,6 +289,7 @@ nouveau_channel_ctor(struct nouveau_cli *cli, bool priv, u64 runm,
+ 	if (cid < 0)
+ 		return cid;
+ 
++	ilength = nouveau_channel_get_gpfifo_entries_count(hosts[cid].oclass) * 8;
+ 	if (hosts[cid].oclass < NV50_CHANNEL_GPFIFO)
+ 		size = plength;
+ 	else
+@@ -300,6 +301,10 @@ nouveau_channel_ctor(struct nouveau_cli *cli, bool priv, u64 runm,
+ 	if (ret)
+ 		return ret;
+ 
++	chan->push.plength = plength;
++	chan->push.ioffset = ioffset;
++	chan->push.ilength = ilength;
++
+ 	/* create channel object */
+ 	args->version = 0;
+ 	args->namelen = __member_size(args->name);
+@@ -318,8 +323,8 @@ nouveau_channel_ctor(struct nouveau_cli *cli, bool priv, u64 runm,
+ 			args->ctxdma = nvif_handle(&chan->push.ctxdma);
+ 		else
+ 			args->ctxdma = 0;
+-		args->offset = ioffset + chan->push.addr;
+-		args->length = ilength;
++		args->offset = chan->push.addr + chan->push.ioffset;
++		args->length = chan->push.ilength;
+ 	}
+ 	args->huserd = 0;
+ 	args->ouserd = 0;
+@@ -446,22 +451,22 @@ nouveau_channel_init(struct nouveau_channel *chan, u32 vram, u32 gart)
+ 	} else
+ 	if (chan->user.oclass < FERMI_CHANNEL_GPFIFO) {
+ 		ret = nvif_chan506f_ctor(&chan->chan, chan->userd->map.ptr,
+-					 (u8*)chan->push.buffer->kmap.virtual + 0x10000, 0x2000,
+-					 chan->push.buffer->kmap.virtual, chan->push.addr, 0x10000);
++					 (u8 *)chan->push.buffer->kmap.virtual + chan->push.ioffset, chan->push.ilength,
++					 chan->push.buffer->kmap.virtual, chan->push.addr, chan->push.plength);
+ 		if (ret)
+ 			return ret;
+ 	} else
+ 	if (chan->user.oclass < VOLTA_CHANNEL_GPFIFO_A) {
+ 		ret = nvif_chan906f_ctor(&chan->chan, chan->userd->map.ptr,
+-					 (u8*)chan->push.buffer->kmap.virtual + 0x10000, 0x2000,
+-					 chan->push.buffer->kmap.virtual, chan->push.addr, 0x10000,
++					 (u8 *)chan->push.buffer->kmap.virtual + chan->push.ioffset, chan->push.ilength,
++					 chan->push.buffer->kmap.virtual, chan->push.addr, chan->push.plength,
+ 					 chan->sema.bo->kmap.virtual, chan->sema.vma->addr);
+ 		if (ret)
+ 			return ret;
+ 	} else {
+ 		ret = nvif_chanc36f_ctor(&chan->chan, chan->userd->map.ptr,
+-					 (u8*)chan->push.buffer->kmap.virtual + 0x10000, 0x2000,
+-					 chan->push.buffer->kmap.virtual, chan->push.addr, 0x10000,
++					 (u8 *)chan->push.buffer->kmap.virtual + chan->push.ioffset, chan->push.ilength,
++					 chan->push.buffer->kmap.virtual, chan->push.addr, chan->push.plength,
+ 					 chan->sema.bo->kmap.virtual, chan->sema.vma->addr,
+ 					 &drm->client.device.user, chan->token);
+ 		if (ret)
+diff --git a/drivers/gpu/drm/nouveau/nouveau_chan.h b/drivers/gpu/drm/nouveau/nouveau_chan.h
+index bb34b0a..708ded0 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_chan.h
++++ b/drivers/gpu/drm/nouveau/nouveau_chan.h
+@@ -4,6 +4,7 @@
+ #include <nvif/object.h>
+ #include <nvif/event.h>
+ #include <nvif/chan.h>
++#include <nvif/class.h>
+ struct nvif_device;
+ 
+ struct nouveau_channel {
+@@ -29,6 +30,9 @@ struct nouveau_channel {
+ 		struct nouveau_vma *vma;
+ 		struct nvif_object ctxdma;
+ 		u64 addr;
++		u64 plength;
++		u64 ioffset;
++		u64 ilength;
+ 	} push;
+ 
+ 	void *fence;
+@@ -62,6 +66,21 @@ void nouveau_channel_del(struct nouveau_channel **);
+ int  nouveau_channel_idle(struct nouveau_channel *);
+ void nouveau_channel_kill(struct nouveau_channel *);
+ 
++/* Maximum GPFIFO entries per channel. */
++#define NV50_CHANNEL_GPFIFO_ENTRIES_MAX_COUNT		(0x02000 / 8)
++#define MAXWELL_CHANNEL_GPFIFO_ENTRIES_MAX_COUNT	(0x40000 / 8)
++
++static inline u32 nouveau_channel_get_gpfifo_entries_count(u32 oclass)
++{
++	if (oclass < NV50_CHANNEL_GPFIFO)
++		return 0;
++
++	if (oclass >= MAXWELL_CHANNEL_GPFIFO_A)
++		return MAXWELL_CHANNEL_GPFIFO_ENTRIES_MAX_COUNT;
++
++	return NV50_CHANNEL_GPFIFO_ENTRIES_MAX_COUNT;
++}
++
+ extern int nouveau_vram_pushbuf;
+ 
+ #endif
+diff --git a/drivers/gpu/drm/nouveau/nouveau_dma.h b/drivers/gpu/drm/nouveau/nouveau_dma.h
+index c25ef9a..7f84450 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_dma.h
++++ b/drivers/gpu/drm/nouveau/nouveau_dma.h
+@@ -47,9 +47,6 @@ int nouveau_dma_wait(struct nouveau_channel *, int size);
+ /* Maximum push buffer size. */
+ #define NV50_DMA_PUSH_MAX_LENGTH 0x7fffff
+ 
+-/* Maximum IBs per ring. */
+-#define NV50_DMA_IB_MAX ((0x02000 / 8) - 1)
+-
+ /* Object handles - for stuff that's doesn't use handle == oclass. */
+ enum {
+ 	NvDmaFB		= 0x80000002,
+diff --git a/drivers/gpu/drm/omapdrm/omap_dmm_tiler.c b/drivers/gpu/drm/omapdrm/omap_dmm_tiler.c
+index ee940a6..ace0d96 100644
+--- a/drivers/gpu/drm/omapdrm/omap_dmm_tiler.c
++++ b/drivers/gpu/drm/omapdrm/omap_dmm_tiler.c
+@@ -87,7 +87,7 @@ static int dmm_dma_copy(struct dmm *dmm, dma_addr_t src, dma_addr_t dst)
+ 		return -EIO;
+ 	}
+ 
+-	cookie = tx->tx_submit(tx);
++	cookie = dmaengine_submit(tx);
+ 	if (dma_submit_error(cookie)) {
+ 		dev_err(dmm->dev, "Failed to do DMA tx_submit\n");
+ 		return -EIO;
+diff --git a/drivers/gpu/drm/panel/panel-novatek-nt36672a.c b/drivers/gpu/drm/panel/panel-novatek-nt36672a.c
+index a5c1b1b..0c2faa3 100644
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36672a.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36672a.c
+@@ -912,6 +912,8 @@ static int nt36672a_panel_add(struct nt36672a_panel *pinfo)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "Failed to get backlight\n");
+ 
++	pinfo->base.prepare_prev_first = true;
++
+ 	return devm_drm_panel_add(dev, &pinfo->base);
+ }
+ 
+diff --git a/drivers/gpu/drm/panel/panel-novatek-nt37705.c b/drivers/gpu/drm/panel/panel-novatek-nt37705.c
+index 342e585..bff1955 100644
+--- a/drivers/gpu/drm/panel/panel-novatek-nt37705.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt37705.c
+@@ -194,6 +194,7 @@ static int nt37705_off(struct nt37705_panel *ctx)
+ static int nt37705_prepare(struct drm_panel *panel)
+ {
+ 	struct nt37705_panel *ctx = to_nt37705_panel(panel);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+ 	struct device *dev = &ctx->dsi->dev;
+ 	struct drm_dsc_picture_parameter_set pps;
+ 	int ret;
+@@ -209,28 +210,23 @@ static int nt37705_prepare(struct drm_panel *panel)
+ 	ret = nt37705_on(ctx);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Failed to initialize panel: %d\n", ret);
+-		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+-		regulator_bulk_disable(ARRAY_SIZE(nt37705_supplies), ctx->supplies);
+-		return ret;
++		goto err;
+ 	}
+ 
+ 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
++	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
++	mipi_dsi_compression_mode_multi(&dsi_ctx, true);
++	mipi_dsi_msleep(&dsi_ctx, 28); /* TODO: Is this panel-dependent? */
+ 
+-	ret = mipi_dsi_picture_parameter_set(ctx->dsi, &pps);
+-	if (ret < 0) {
+-		dev_err(panel->dev, "failed to transmit PPS: %d\n", ret);
+-		return ret;
+-	}
+-
+-	ret = mipi_dsi_compression_mode(ctx->dsi, true);
+-	if (ret < 0) {
+-		dev_err(dev, "failed to enable compression mode: %d\n", ret);
+-		return ret;
+-	}
++	if (!dsi_ctx.accum_err)
++		return 0;
+ 
+-	msleep(28); /* TODO: Is this panel-dependent? */
++	ret = dsi_ctx.accum_err;
+ 
+-	return 0;
++err:
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	regulator_bulk_disable(ARRAY_SIZE(nt37705_supplies), ctx->supplies);
++	return ret;
+ }
+ 
+ static int nt37705_unprepare(struct drm_panel *panel)
+diff --git a/drivers/gpu/drm/panel/panel-raydium-rm69220.c b/drivers/gpu/drm/panel/panel-raydium-rm69220.c
+index 3030f8b..9ea621d 100644
+--- a/drivers/gpu/drm/panel/panel-raydium-rm69220.c
++++ b/drivers/gpu/drm/panel/panel-raydium-rm69220.c
+@@ -218,6 +218,7 @@ static int raydium_rm69220_off(struct raydium_rm69220 *ctx)
+ static int raydium_rm69220_prepare(struct drm_panel *panel)
+ {
+ 	struct raydium_rm69220 *ctx = to_raydium_rm69220(panel);
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
+ 	struct device *dev = &ctx->dsi->dev;
+ 	struct drm_dsc_picture_parameter_set pps;
+ 	int ret;
+@@ -237,22 +238,14 @@ static int raydium_rm69220_prepare(struct drm_panel *panel)
+ 	}
+ 
+ 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
++	mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
++	mipi_dsi_compression_mode_multi(&dsi_ctx, true);
++	mipi_dsi_msleep(&dsi_ctx, 28);
+ 
+-	ret = mipi_dsi_picture_parameter_set(ctx->dsi, &pps);
+-	if (ret < 0) {
+-		dev_err(dev, "failed to transmit PPS: %d\n", ret);
+-		goto err;
+-	}
+-
+-	ret = mipi_dsi_compression_mode(ctx->dsi, true);
+-	if (ret < 0) {
+-		dev_err(dev, "failed to enable compression mode: %d\n", ret);
+-		goto err;
+-	}
++	if (!dsi_ctx.accum_err)
++		return 0;
+ 
+-	msleep(28);
+-
+-	return 0;
++	ret = dsi_ctx.accum_err;
+ 
+ err:
+ 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+diff --git a/drivers/gpu/drm/panel/panel-synaptics-r63353.c b/drivers/gpu/drm/panel/panel-synaptics-r63353.c
+index d7f2499..4992bff 100644
+--- a/drivers/gpu/drm/panel/panel-synaptics-r63353.c
++++ b/drivers/gpu/drm/panel/panel-synaptics-r63353.c
+@@ -88,7 +88,7 @@ static int r63353_panel_power_on(struct r63353_panel *rpanel)
+ 	}
+ 
+ 	usleep_range(300000, 350000);
+-	gpiod_set_value(rpanel->reset_gpio, 1);
++	gpiod_set_value(rpanel->reset_gpio, 0);
+ 	usleep_range(15000, 25000);
+ 
+ 	return 0;
+@@ -96,7 +96,7 @@ static int r63353_panel_power_on(struct r63353_panel *rpanel)
+ 
+ static int r63353_panel_power_off(struct r63353_panel *rpanel)
+ {
+-	gpiod_set_value(rpanel->reset_gpio, 0);
++	gpiod_set_value(rpanel->reset_gpio, 1);
+ 
+ 	/*
+ 	 * Sharp requires 300 ms after the reset and 300 ms more
+@@ -138,7 +138,7 @@ static int r63353_panel_activate(struct r63353_panel *rpanel)
+ 	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
+ 
+ 	if (dsi_ctx.accum_err)
+-		gpiod_set_value(rpanel->reset_gpio, 0);
++		gpiod_set_value(rpanel->reset_gpio, 1);
+ 
+ 	return dsi_ctx.accum_err;
+ }
+@@ -261,7 +261,7 @@ static int r63353_panel_probe(struct mipi_dsi_device *dsi)
+ 	if (IS_ERR(panel->avdd))
+ 		return PTR_ERR(panel->avdd);
+ 
+-	panel->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
++	panel->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+ 	if (IS_ERR(panel->reset_gpio)) {
+ 		dev_err(dev, "failed to get RESET GPIO\n");
+ 		return PTR_ERR(panel->reset_gpio);
+diff --git a/drivers/gpu/drm/panthor/panthor_device.c b/drivers/gpu/drm/panthor/panthor_device.c
+index 9687c59..3ae0acf 100644
+--- a/drivers/gpu/drm/panthor/panthor_device.c
++++ b/drivers/gpu/drm/panthor/panthor_device.c
+@@ -229,6 +229,11 @@ int panthor_device_init(struct panthor_device *ptdev)
+ 		return ret;
+ 	}
+ 
++	ptdev->reset_control = devm_reset_control_get_optional_exclusive(ptdev->base.dev, NULL);
++	if (IS_ERR(ptdev->reset_control))
++		return dev_err_probe(ptdev->base.dev, PTR_ERR(ptdev->reset_control),
++				     "Failed to get GPU reset\n");
++
+ 	ret = panthor_devfreq_init(ptdev);
+ 	if (ret)
+ 		return ret;
+@@ -511,6 +516,10 @@ int panthor_device_resume(struct device *dev)
+ 	if (ret)
+ 		goto err_disable_stacks_clk;
+ 
++	ret = reset_control_reset(ptdev->reset_control);
++	if (ret)
++		goto err_disable_coregroup_clk;
++
+ 	panthor_devfreq_resume(ptdev);
+ 
+ 	if (panthor_device_is_initialized(ptdev) &&
+@@ -553,6 +562,8 @@ int panthor_device_resume(struct device *dev)
+ 
+ err_suspend_devfreq:
+ 	panthor_devfreq_suspend(ptdev);
++
++err_disable_coregroup_clk:
+ 	clk_disable_unprepare(ptdev->clks.coregroup);
+ 
+ err_disable_stacks_clk:
+diff --git a/drivers/gpu/drm/panthor/panthor_device.h b/drivers/gpu/drm/panthor/panthor_device.h
+index 31f9341..9640b54 100644
+--- a/drivers/gpu/drm/panthor/panthor_device.h
++++ b/drivers/gpu/drm/panthor/panthor_device.h
+@@ -21,6 +21,8 @@
+ 
+ #include "panthor_device_io.h"
+ 
++struct reset_control;
++
+ struct panthor_csf;
+ struct panthor_csf_ctx;
+ struct panthor_device;
+@@ -48,6 +50,12 @@ struct panthor_soc_data {
+ 
+ 	/** @devfreq_disabled: True if devfreq is handled external to Panthor */
+ 	bool devfreq_disabled;
++
++	/**
++	 * @sysc_never_alloc: True if GPU accesses must not allocate into the
++	 * system-level cache.
++	 */
++	bool sysc_never_alloc;
+ };
+ 
+ /**
+@@ -169,6 +177,9 @@ struct panthor_device {
+ 	/** @soc_data: Optional SoC data. */
+ 	const struct panthor_soc_data *soc_data;
+ 
++	/** @reset_control: Optional external GPU reset. */
++	struct reset_control *reset_control;
++
+ 	/** @phys_addr: Physical address of the iomem region. */
+ 	phys_addr_t phys_addr;
+ 
+diff --git a/drivers/gpu/drm/panthor/panthor_drv.c b/drivers/gpu/drm/panthor/panthor_drv.c
+index 5ab6298..0bca008 100644
+--- a/drivers/gpu/drm/panthor/panthor_drv.c
++++ b/drivers/gpu/drm/panthor/panthor_drv.c
+@@ -1878,6 +1878,11 @@ static struct attribute *panthor_attrs[] = {
+ 
+ ATTRIBUTE_GROUPS(panthor);
+ 
++static const struct panthor_soc_data soc_data_cix_sky1 = {
++	.devfreq_disabled = true,
++	.sysc_never_alloc = true,
++};
++
+ static const struct panthor_soc_data soc_data_mediatek_mt8196 = {
+ 	.asn_hash_enable = true,
+ 	.asn_hash = { 0xb, 0xe, 0x0, },
+@@ -1888,6 +1893,7 @@ static const struct panthor_soc_data soc_data_gen5_am = {
+ };
+ 
+ static const struct of_device_id dt_match[] = {
++	{ .compatible = "cix,sky1-mali", .data = &soc_data_cix_sky1, },
+ 	{ .compatible = "mediatek,mt8196-mali", .data = &soc_data_mediatek_mt8196, },
+ 	{ .compatible = "rockchip,rk3588-mali" },
+ 	{ .compatible = "arm,mali-valhall-csf" },
+diff --git a/drivers/gpu/drm/panthor/panthor_gpu.c b/drivers/gpu/drm/panthor/panthor_gpu.c
+index 2e1b00e..de4a01b 100644
+--- a/drivers/gpu/drm/panthor/panthor_gpu.c
++++ b/drivers/gpu/drm/panthor/panthor_gpu.c
+@@ -13,6 +13,7 @@
+ #include <linux/iopoll.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
++#include <linux/wordpart.h>
+ 
+ #include <drm/drm_drv.h>
+ #include <drm/drm_managed.h>
+@@ -64,6 +65,19 @@ static void panthor_gpu_coherency_set(struct panthor_device *ptdev)
+ 		  ptdev->gpu_info.selected_coherency);
+ }
+ 
++static void panthor_gpu_sysc_alloc_set(struct panthor_device *ptdev)
++{
++	u32 val = REPEAT_BYTE_U32(GPU_SYSC_ALLOC_POLICY(GPU_SYSC_ALLOC_NEVER_ALLOC,
++							GPU_SYSC_ALLOC_NEVER_ALLOC));
++	unsigned int i;
++
++	if (!panthor_hw_sysc_never_alloc(ptdev))
++		return;
++
++	for (i = 0; i < GPU_SYSC_ALLOC_COUNT; i++)
++		gpu_write(ptdev->gpu->iomem, GPU_SYSC_ALLOC(i), val);
++}
++
+ static void panthor_gpu_l2_config_set(struct panthor_device *ptdev)
+ {
+ 	struct panthor_gpu *gpu = ptdev->gpu;
+@@ -102,11 +116,21 @@ static void panthor_gpu_irq_handler(struct panthor_irq *pirq, u32 status)
+ 
+ 	if (status & GPU_IRQ_FAULT) {
+ 		u32 fault_status = gpu_read(gpu->iomem, GPU_FAULT_STATUS);
+-		u64 address = gpu_read64(gpu->iomem, GPU_FAULT_ADDR);
+-
+-		drm_warn(&ptdev->base, "GPU Fault 0x%08x (%s) at 0x%016llx\n",
+-			 fault_status, panthor_exception_name(ptdev, fault_status & 0xFF),
+-			 address);
++		u32 exception_type = fault_status & 0xFF;
++
++		switch (exception_type) {
++		case DRM_PANTHOR_EXCEPTION_GPU_BUS_FAULT:
++		case DRM_PANTHOR_EXCEPTION_GPU_CACHEABILITY_FAULT:
++		case DRM_PANTHOR_EXCEPTION_GPU_SHAREABILITY_FAULT:
++		case DRM_PANTHOR_EXCEPTION_SYS_SHAREABILITY_FAULT:
++			drm_warn(&ptdev->base, "GPU Fault 0x%08x (%s)\n",
++				 fault_status, panthor_exception_name(ptdev, exception_type));
++			break;
++		default:
++			drm_warn(&ptdev->base, "Unexpected GPU Fault 0x%08x (%s)\n",
++				 fault_status, panthor_exception_name(ptdev, exception_type));
++			break;
++		}
+ 	}
+ 	if (status & GPU_IRQ_PROTM_FAULT)
+ 		drm_warn(&ptdev->base, "GPU Fault in protected mode\n");
+@@ -320,6 +344,7 @@ int panthor_gpu_l2_power_on(struct panthor_device *ptdev)
+ 	/* Set the desired coherency mode and L2 config before the power up of L2 */
+ 	panthor_gpu_coherency_set(ptdev);
+ 	panthor_gpu_l2_config_set(ptdev);
++	panthor_gpu_sysc_alloc_set(ptdev);
+ 
+ 	return panthor_gpu_power_on(ptdev, L2, 1, 20000);
+ }
+diff --git a/drivers/gpu/drm/panthor/panthor_gpu_regs.h b/drivers/gpu/drm/panthor/panthor_gpu_regs.h
+index 60819c4..0ce9412 100644
+--- a/drivers/gpu/drm/panthor/panthor_gpu_regs.h
++++ b/drivers/gpu/drm/panthor/panthor_gpu_regs.h
+@@ -4,6 +4,9 @@
+ #ifndef __PANTHOR_GPU_REGS_H__
+ #define __PANTHOR_GPU_REGS_H__
+ 
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++
+ #define GPU_ID						0x0
+ #define   GPU_ARCH_MAJOR(x)				((x) >> 28)
+ #define   GPU_ARCH_MINOR(x)				(((x) & GENMASK(27, 24)) >> 24)
+@@ -115,4 +118,13 @@
+ #define   GPU_COHERENCY_ACE				1
+ #define   GPU_COHERENCY_NONE				31
+ 
++#define GPU_SYSC_ALLOC_COUNT				8
++#define GPU_SYSC_ALLOC(n)				(0x340 + ((n) * 4))
++#define   GPU_SYSC_ALLOC_READ_POLICY			GENMASK(3, 0)
++#define   GPU_SYSC_ALLOC_WRITE_POLICY			GENMASK(7, 4)
++#define   GPU_SYSC_ALLOC_POLICY(read, write) \
++	(FIELD_PREP(GPU_SYSC_ALLOC_READ_POLICY, (read)) | \
++	 FIELD_PREP(GPU_SYSC_ALLOC_WRITE_POLICY, (write)))
++#define   GPU_SYSC_ALLOC_NEVER_ALLOC			2
++
+ #endif /* __PANTHOR_GPU_REGS_H__ */
+diff --git a/drivers/gpu/drm/panthor/panthor_hw.h b/drivers/gpu/drm/panthor/panthor_hw.h
+index 8d61a10..fb1de2d 100644
+--- a/drivers/gpu/drm/panthor/panthor_hw.h
++++ b/drivers/gpu/drm/panthor/panthor_hw.h
+@@ -105,6 +105,29 @@ static inline bool panthor_hw_is_devfreq_disabled(struct panthor_device *ptdev)
+ 	return data->devfreq_disabled;
+ }
+ 
++static inline bool panthor_hw_has_sysc_alloc(struct panthor_device *ptdev)
++{
++	const struct panthor_gpu_id *gpu_id = &ptdev->gpu_id;
++
++	/*
++	 * SYSC_ALLOC is available from arch 11.0.3 onwards, and is currently
++	 * only programmed by panthor_gpu_l2_power_on() (arch < 14).
++	 */
++	return (gpu_id->arch_major >= 12 && gpu_id->arch_major < 14) ||
++	       (gpu_id->arch_major == 11 &&
++		(gpu_id->arch_minor > 0 || gpu_id->arch_rev >= 3));
++}
++
++static inline bool panthor_hw_sysc_never_alloc(struct panthor_device *ptdev)
++{
++	const struct panthor_soc_data *data = ptdev->soc_data;
++
++	if (!data || !data->sysc_never_alloc)
++		return false;
++
++	return panthor_hw_has_sysc_alloc(ptdev);
++}
++
+ static inline bool panthor_hw_has_gpu_discover(struct panthor_device *ptdev)
+ {
+ 	return ptdev->gpu_id.arch_major >= 15;
+diff --git a/drivers/gpu/drm/tegra/submit.c b/drivers/gpu/drm/tegra/submit.c
+index 5db3785..7c8365f 100644
+--- a/drivers/gpu/drm/tegra/submit.c
++++ b/drivers/gpu/drm/tegra/submit.c
+@@ -353,19 +353,15 @@ static int submit_get_syncpt(struct tegra_drm_context *context, struct host1x_jo
+ static int submit_handle_in_fence(struct tegra_drm_context *context, struct host1x *host1x,
+ 				  struct dma_fence *fence, u32 *num_waits)
+ {
+-	struct dma_fence_unwrap iter;
+ 	struct host1x *fence_host1x;
+ 	struct dma_fence *f;
+-	int err = 0;
++	int err;
+ 
+ 	*num_waits = 0;
+ 
+-	dma_fence_unwrap_for_each(f, &iter, fence) {
++	dma_fence_unwrap_for_each(f, fence) {
+ 		long wait_err;
+ 
+-		if (err)
+-			continue;
+-
+ 		if (dma_fence_is_signaled(f))
+ 			continue;
+ 
+@@ -378,26 +374,21 @@ static int submit_handle_in_fence(struct tegra_drm_context *context, struct host
+ 		wait_err = dma_fence_wait_timeout(f, true, msecs_to_jiffies(10000));
+ 		if (wait_err == 0) {
+ 			SUBMIT_ERR(context, "wait for syncobj_in timed out");
+-			err = -ETIMEDOUT;
+-			continue;
++			return -ETIMEDOUT;
+ 		} else if (wait_err < 0) {
+ 			/* In practice, -ERESTARTSYS */
+-			err = wait_err;
+-			continue;
+-		} else {
+-			err = 0;
++			return wait_err;
+ 		}
+ 	}
+ 
+-	return err;
++	return 0;
+ }
+ 
+ static void submit_job_add_prefence(struct host1x_job *job, struct dma_fence *fence, u32 class)
+ {
+-	struct dma_fence_unwrap iter;
+ 	struct dma_fence *f;
+ 
+-	dma_fence_unwrap_for_each(f, &iter, fence) {
++	dma_fence_unwrap_for_each(f, fence) {
+ 		u32 id, threshold;
+ 
+ 		if (dma_fence_is_signaled(f))
+diff --git a/drivers/gpu/drm/vc4/vc4_dsi.c b/drivers/gpu/drm/vc4/vc4_dsi.c
+index ec008f7..ed4294c 100644
+--- a/drivers/gpu/drm/vc4/vc4_dsi.c
++++ b/drivers/gpu/drm/vc4/vc4_dsi.c
+@@ -625,16 +625,14 @@ dsi_dma_workaround_write(struct vc4_dsi *dsi, u32 offset, u32 val)
+ 
+ 	*dsi->reg_dma_mem = val;
+ 
+-	tx = chan->device->device_prep_dma_memcpy(chan,
+-						  dsi->reg_paddr + offset,
+-						  dsi->reg_dma_paddr,
+-						  4, 0);
++	tx = dmaengine_prep_dma_memcpy(chan, dsi->reg_paddr + offset,
++				       dsi->reg_dma_paddr, 4, 0);
+ 	if (!tx) {
+ 		drm_err(drm, "Failed to set up DMA register write\n");
+ 		return;
+ 	}
+ 
+-	cookie = tx->tx_submit(tx);
++	cookie = dmaengine_submit(tx);
+ 	ret = dma_submit_error(cookie);
+ 	if (ret) {
+ 		drm_err(drm, "Failed to submit DMA: %d\n", ret);
+diff --git a/drivers/gpu/drm/virtio/virtgpu_submit.c b/drivers/gpu/drm/virtio/virtgpu_submit.c
+index 6580ece..9771eff 100644
+--- a/drivers/gpu/drm/virtio/virtgpu_submit.c
++++ b/drivers/gpu/drm/virtio/virtgpu_submit.c
+@@ -59,16 +59,13 @@ static int virtio_gpu_do_fence_wait(struct virtio_gpu_submit *submit,
+ static int virtio_gpu_dma_fence_wait(struct virtio_gpu_submit *submit,
+ 				     struct dma_fence *fence)
+ {
+-	struct dma_fence_unwrap itr;
+ 	struct dma_fence *f;
+ 	int err;
+ 
+-	dma_fence_unwrap_for_each(f, &itr, fence) {
++	dma_fence_unwrap_for_each(f, fence) {
+ 		err = virtio_gpu_do_fence_wait(submit, f);
+-		if (err) {
+-			dma_fence_put(itr.chain);
++		if (err)
+ 			return err;
+-		}
+ 	}
+ 
+ 	return 0;
+diff --git a/drivers/gpu/drm/vkms/vkms_formats.c b/drivers/gpu/drm/vkms/vkms_formats.c
+index a89aef9..9baf88d 100644
+--- a/drivers/gpu/drm/vkms/vkms_formats.c
++++ b/drivers/gpu/drm/vkms/vkms_formats.c
+@@ -229,44 +229,64 @@ static struct pixel_argb_u16 argb_u16_from_le16161616(__le16 a, __le16 r, __le16
+ 				       le16_to_cpu(b));
+ }
+ 
+-static struct pixel_argb_u16 argb_u16_from_RGB565(const __le16 *pixel)
++static u16 channel_to_u16(unsigned int size, u16 in)
+ {
+-	struct pixel_argb_u16 out_pixel;
++	s64 fp_ratio = drm_fixp_div(drm_int2fixp(65535), drm_int2fixp((1 << size) - 1));
++	s64 fp_channel = drm_int2fixp(in);
+ 
+-	s64 fp_rb_ratio = drm_fixp_div(drm_int2fixp(65535), drm_int2fixp(31));
+-	s64 fp_g_ratio = drm_fixp_div(drm_int2fixp(65535), drm_int2fixp(63));
++	return drm_fixp2int_round(drm_fixp_mul(fp_channel, fp_ratio));
++}
+ 
+-	u16 rgb_565 = le16_to_cpu(*pixel);
+-	s64 fp_r = drm_int2fixp((rgb_565 >> 11) & 0x1f);
+-	s64 fp_g = drm_int2fixp((rgb_565 >> 5) & 0x3f);
+-	s64 fp_b = drm_int2fixp(rgb_565 & 0x1f);
++static struct pixel_argb_u16 channels_to_argb_u16(u16 in_r, u16 in_g, u16 in_b, u16 in_a,
++						  unsigned int size_r, unsigned int size_g,
++						  unsigned int size_b, unsigned int size_a)
++{
++	struct pixel_argb_u16 out_pixel;
+ 
+-	out_pixel.a = (u16)0xffff;
+-	out_pixel.r = drm_fixp2int_round(drm_fixp_mul(fp_r, fp_rb_ratio));
+-	out_pixel.g = drm_fixp2int_round(drm_fixp_mul(fp_g, fp_g_ratio));
+-	out_pixel.b = drm_fixp2int_round(drm_fixp_mul(fp_b, fp_rb_ratio));
++	out_pixel.r = size_r ? channel_to_u16(size_r, in_r) : in_r;
++	out_pixel.g = size_g ? channel_to_u16(size_g, in_g) : in_g;
++	out_pixel.b = size_b ? channel_to_u16(size_b, in_b) : in_b;
++	out_pixel.a = size_a ? channel_to_u16(size_a, in_a) : in_a;
+ 
+ 	return out_pixel;
+ }
+ 
+-static struct pixel_argb_u16 argb_u16_from_gray8(u8 gray)
++static struct pixel_argb_u16 argb_u16_from_RGB565(const __le16 *pixel)
+ {
+-	return argb_u16_from_u8888(255, gray, gray, gray);
++	u16 rgb_565 = le16_to_cpu(*pixel);
++
++	return channels_to_argb_u16((rgb_565 >> 11) & 0x1f, (rgb_565 >> 5) & 0x3f,
++				    rgb_565 & 0x1f, 0xffff, 5, 6, 5, 0);
+ }
+ 
+-static struct pixel_argb_u16 argb_u16_from_grayu16(u16 gray)
++static struct pixel_argb_u16 argb_u16_from_BGR565(const __le16 *pixel)
+ {
+-	return argb_u16_from_u16161616(0xFFFF, gray, gray, gray);
++	u16 bgr_565 = le16_to_cpu(*pixel);
++
++	return channels_to_argb_u16(bgr_565 & 0x1f, (bgr_565 >> 5) & 0x3f,
++				    (bgr_565 >> 11) & 0x1f, 0xffff, 5, 6, 5, 0);
+ }
+ 
+-static struct pixel_argb_u16 argb_u16_from_BGR565(const __le16 *pixel)
++static struct pixel_argb_u16 argb_u16_from_RGB332(u8 pixel)
+ {
+-	struct pixel_argb_u16 out_pixel;
++	return channels_to_argb_u16((pixel >> 5) & 0x7, (pixel >> 2) & 0x7,
++				    pixel & 0x3, 0xffff, 3, 3, 2, 0);
++}
+ 
+-	out_pixel = argb_u16_from_RGB565(pixel);
+-	swap(out_pixel.r, out_pixel.b);
++static struct pixel_argb_u16 argb_u16_from_BGR233(u8 pixel)
++{
++	return channels_to_argb_u16(pixel & 0x7, (pixel >> 3) & 0x7,
++				    (pixel >> 6) & 0x3, 0xffff, 3, 3, 2, 0);
++}
+ 
+-	return out_pixel;
++static struct pixel_argb_u16 argb_u16_from_gray8(u8 gray)
++{
++	return argb_u16_from_u8888(255, gray, gray, gray);
++}
++
++static struct pixel_argb_u16 argb_u16_from_grayu16(u16 gray)
++{
++	return argb_u16_from_u16161616(0xFFFF, gray, gray, gray);
+ }
+ 
+ VISIBLE_IF_KUNIT
+@@ -467,6 +487,9 @@ READ_LINE_le16161616(XBGR16161616_read_line, px, cpu_to_le16(0xFFFF), px[0], px[
+ READ_LINE(RGB565_read_line, px, __le16, argb_u16_from_RGB565, px)
+ READ_LINE(BGR565_read_line, px, __le16, argb_u16_from_BGR565, px)
+ 
++READ_LINE(RGB332_read_line, px, u8, argb_u16_from_RGB332, *px)
++READ_LINE(BGR233_read_line, px, u8, argb_u16_from_BGR233, *px)
++
+ READ_LINE(R8_read_line, px, u8, argb_u16_from_gray8, *px)
+ 
+ /*
+@@ -647,22 +670,65 @@ static void argb_u16_to_XRGB16161616(u8 *out_pixel, const struct pixel_argb_u16
+ 	pixel[0] = cpu_to_le16(in_pixel->b);
+ }
+ 
++static u16 u16_to_channel(int size, u16 in)
++{
++	s64 fp_ratio = drm_fixp_div(drm_int2fixp(65535), drm_int2fixp((1 << size) - 1));
++	s64 fp_channel = drm_int2fixp(in);
++
++	return drm_fixp2int_round(drm_fixp_div(fp_channel, fp_ratio));
++}
++
++static void argb_u16_to_channels(u16 *out_r, u16 *out_g, u16 *out_b, u16 *out_a,
++				 unsigned int r_size, unsigned int g_size,
++				 unsigned int b_size, unsigned int a_size,
++				 const struct pixel_argb_u16 *in_pixel)
++{
++	if (r_size)
++		*out_r = u16_to_channel(r_size, in_pixel->r);
++	if (g_size)
++		*out_g = u16_to_channel(g_size, in_pixel->g);
++	if (b_size)
++		*out_b = u16_to_channel(b_size, in_pixel->b);
++	if (a_size)
++		*out_a = u16_to_channel(a_size, in_pixel->a);
++}
++
+ static void argb_u16_to_RGB565(u8 *out_pixel, const struct pixel_argb_u16 *in_pixel)
+ {
+ 	__le16 *pixel = (__le16 *)out_pixel;
++	u16 r, g, b;
+ 
+-	s64 fp_rb_ratio = drm_fixp_div(drm_int2fixp(65535), drm_int2fixp(31));
+-	s64 fp_g_ratio = drm_fixp_div(drm_int2fixp(65535), drm_int2fixp(63));
++	argb_u16_to_channels(&r, &g, &b, NULL, 5, 6, 5, 0, in_pixel);
+ 
+-	s64 fp_r = drm_int2fixp(in_pixel->r);
+-	s64 fp_g = drm_int2fixp(in_pixel->g);
+-	s64 fp_b = drm_int2fixp(in_pixel->b);
++	*pixel = cpu_to_le16(r << 11 | g << 5 | b);
++}
+ 
+-	u16 r = drm_fixp2int(drm_fixp_div(fp_r, fp_rb_ratio));
+-	u16 g = drm_fixp2int(drm_fixp_div(fp_g, fp_g_ratio));
+-	u16 b = drm_fixp2int(drm_fixp_div(fp_b, fp_rb_ratio));
++static void argb_u16_to_BGR565(u8 *out_pixel, const struct pixel_argb_u16 *in_pixel)
++{
++	__le16 *pixel = (__le16 *)out_pixel;
++	u16 r, g, b;
+ 
+-	*pixel = cpu_to_le16(r << 11 | g << 5 | b);
++	argb_u16_to_channels(&r, &g, &b, NULL, 5, 6, 5, 0, in_pixel);
++
++	*pixel = cpu_to_le16(b << 11 | g << 5 | r);
++}
++
++static void argb_u16_to_RGB332(u8 *out_pixel, const struct pixel_argb_u16 *in_pixel)
++{
++	u16 r, g, b;
++
++	argb_u16_to_channels(&r, &g, &b, NULL, 3, 3, 2, 0, in_pixel);
++
++	*out_pixel = r << 5 | g << 2 | b;
++}
++
++static void argb_u16_to_BGR233(u8 *out_pixel, const struct pixel_argb_u16 *in_pixel)
++{
++	u16 r, g, b;
++
++	argb_u16_to_channels(&r, &g, &b, NULL, 3, 3, 2, 0, in_pixel);
++
++	*out_pixel = b << 6 | g << 3 | r;
+ }
+ 
+ /**
+@@ -727,6 +793,10 @@ pixel_read_line_t get_pixel_read_line_function(u32 format)
+ 		return &RGB565_read_line;
+ 	case DRM_FORMAT_BGR565:
+ 		return &BGR565_read_line;
++	case DRM_FORMAT_RGB332:
++		return &RGB332_read_line;
++	case DRM_FORMAT_BGR233:
++		return &BGR233_read_line;
+ 	case DRM_FORMAT_NV12:
+ 	case DRM_FORMAT_NV16:
+ 	case DRM_FORMAT_NV24:
+@@ -995,6 +1065,12 @@ pixel_write_t get_pixel_write_function(u32 format)
+ 		return &argb_u16_to_XRGB16161616;
+ 	case DRM_FORMAT_RGB565:
+ 		return &argb_u16_to_RGB565;
++	case DRM_FORMAT_BGR565:
++		return &argb_u16_to_BGR565;
++	case DRM_FORMAT_RGB332:
++		return &argb_u16_to_RGB332;
++	case DRM_FORMAT_BGR233:
++		return &argb_u16_to_BGR233;
+ 	default:
+ 		/*
+ 		 * This is a bug in vkms_writeback_atomic_check. All the supported
+diff --git a/drivers/gpu/drm/vkms/vkms_plane.c b/drivers/gpu/drm/vkms/vkms_plane.c
+index fd3d34d..737aa08 100644
+--- a/drivers/gpu/drm/vkms/vkms_plane.c
++++ b/drivers/gpu/drm/vkms/vkms_plane.c
+@@ -30,6 +30,8 @@ static const u32 vkms_formats[] = {
+ 	DRM_FORMAT_ABGR16161616,
+ 	DRM_FORMAT_RGB565,
+ 	DRM_FORMAT_BGR565,
++	DRM_FORMAT_RGB332,
++	DRM_FORMAT_BGR233,
+ 	DRM_FORMAT_NV12,
+ 	DRM_FORMAT_NV16,
+ 	DRM_FORMAT_NV24,
+diff --git a/drivers/gpu/drm/vkms/vkms_writeback.c b/drivers/gpu/drm/vkms/vkms_writeback.c
+index 99511b2..8e0218a 100644
+--- a/drivers/gpu/drm/vkms/vkms_writeback.c
++++ b/drivers/gpu/drm/vkms/vkms_writeback.c
+@@ -22,7 +22,10 @@ static const u32 vkms_wb_formats[] = {
+ 	DRM_FORMAT_ABGR8888,
+ 	DRM_FORMAT_XRGB16161616,
+ 	DRM_FORMAT_ARGB16161616,
+-	DRM_FORMAT_RGB565
++	DRM_FORMAT_RGB565,
++	DRM_FORMAT_BGR565,
++	DRM_FORMAT_RGB332,
++	DRM_FORMAT_BGR233
+ };
+ 
+ static const struct drm_connector_funcs vkms_wb_connector_funcs = {
+diff --git a/include/drm/drm_connector.h b/include/drm/drm_connector.h
+index 2f9dd78..d9aa372 100644
+--- a/include/drm/drm_connector.h
++++ b/include/drm/drm_connector.h
+@@ -265,10 +265,10 @@ struct drm_hdmi_vrr_cap {
+ 	/** @fva: flag for Fast VActive (Quick Frame Transport) support */
+ 	bool fva;
+ 
+-	/** @mcnmvrr: flag for Negative M VRR support */
++	/** @cnmvrr: flag for Negative M VRR support */
+ 	bool cnmvrr;
+ 
+-	/** @mcinema_vrr: flag for Cinema VRR support */
++	/** @cinema_vrr: flag for Cinema VRR support */
+ 	bool cinema_vrr;
+ 
+ 	/** @mdelta: flag for limited frame-to-frame compensation support */
+diff --git a/include/drm/drm_fixed.h b/include/drm/drm_fixed.h
+index 21d822a..7dbe89c 100644
+--- a/include/drm/drm_fixed.h
++++ b/include/drm/drm_fixed.h
+@@ -28,6 +28,7 @@
+ #include <linux/math64.h>
+ #include <linux/types.h>
+ #include <linux/wordpart.h>
++#include <linux/bitops.h>
+ 
+ typedef union dfixed {
+ 	u32 full;
+@@ -121,13 +122,9 @@ static inline int drm_fixp2int_ceil(s64 a)
+ 
+ static inline unsigned drm_fixp_msbset(s64 a)
+ {
+-	unsigned shift, sign = (a >> 63) & 1;
++	u64 v = (a < 0) ? ~(u64)a : (u64)a;
+ 
+-	for (shift = 62; shift > 0; --shift)
+-		if (((a >> shift) & 1) != sign)
+-			return shift;
+-
+-	return 0;
++	return fls64(v | 1) - 1;
+ }
+ 
+ static inline s64 drm_fixp_mul(s64 a, s64 b)
+diff --git a/include/drm/drm_pagemap_util.h b/include/drm/drm_pagemap_util.h
+index 19169b4..34fa879 100644
+--- a/include/drm/drm_pagemap_util.h
++++ b/include/drm/drm_pagemap_util.h
+@@ -32,7 +32,6 @@ struct drm_pagemap_peer {
+ 
+ /**
+  * struct drm_pagemap_owner_list - Keeping track of peers and owners
+- * @peer: List of peers.
+  *
+  * The owner list defines the scope where we identify peers having fast interconnects
+  * and a common owner. Typically a driver has a single global owner list to
+diff --git a/include/drm/drm_ras.h b/include/drm/drm_ras.h
+index 26bc900..1c1fee8 100644
+--- a/include/drm/drm_ras.h
++++ b/include/drm/drm_ras.h
+@@ -82,9 +82,9 @@ struct drm_ras_node {
+ 
+ 	/** @error_counter_range: Range of valid Error IDs for this node. */
+ 	struct {
+-		/** @first: First valid Error ID. */
++		/** @error_counter_range.first: First valid Error ID. */
+ 		u32 first;
+-		/** @last: Last valid Error ID. Mandatory entry. */
++		/** @error_counter_range.last: Last valid Error ID. Mandatory entry. */
+ 		u32 last;
+ 	} error_counter_range;
+ 
+diff --git a/include/linux/dma-fence-unwrap.h b/include/linux/dma-fence-unwrap.h
+index 7bfacdf..31f9fde 100644
+--- a/include/linux/dma-fence-unwrap.h
++++ b/include/linux/dma-fence-unwrap.h
+@@ -8,10 +8,9 @@
+ #ifndef __LINUX_DMA_FENCE_UNWRAP_H
+ #define __LINUX_DMA_FENCE_UNWRAP_H
+ 
++#include <linux/dma-fence.h>
+ #include <linux/types.h>
+ 
+-struct dma_fence;
+-
+ /**
+  * struct dma_fence_unwrap - cursor into the container structure
+  *
+@@ -32,27 +31,49 @@ struct dma_fence_unwrap {
+ 	unsigned int index;
+ };
+ 
+-struct dma_fence *dma_fence_unwrap_first(struct dma_fence *head,
+-					 struct dma_fence_unwrap *cursor);
+-struct dma_fence *dma_fence_unwrap_next(struct dma_fence_unwrap *cursor);
++/**
++ * dma_fence_unwrap_cleanup - cleanup the cursor should we exit early
++ * @cursor: current position inside the containers
++ *
++ * Drop the fence reference inside the cursor should we exit the unwrap loop
++ * early.
++ */
++static inline void dma_fence_unwrap_cleanup(struct dma_fence_unwrap *cursor)
++{
++	dma_fence_put(cursor->chain);
++}
++
++struct dma_fence_unwrap dma_fence_unwrap_first(struct dma_fence *head,
++					       struct dma_fence **fence);
++void dma_fence_unwrap_next(struct dma_fence_unwrap *cursor,
++			   struct dma_fence **fence);
++
++/* Helper for dma_fence_unwrap_for_each(). Internal use only. */
++#define __dma_fence_unwrap_for_each(fence, cursor, head)	\
++	for (struct dma_fence_unwrap cursor			\
++	     __cleanup(dma_fence_unwrap_cleanup)		\
++	     = dma_fence_unwrap_first(head, &(fence)); fence;	\
++	     dma_fence_unwrap_next(&cursor, &(fence)))
+ 
+ /**
+  * dma_fence_unwrap_for_each - iterate over all fences in containers
+  * @fence: current fence
+- * @cursor: current position inside the containers
+  * @head: starting point for the iterator
+  *
+  * Unwrap dma_fence_chain and dma_fence_array containers and deep dive into all
+  * potential fences in them. If @head is just a normal fence only that one is
+  * returned.
++ *
++ * Keeps a reference to the current chain node to ensure that the data structure
++ * can't be freed while iterating over the fences in it. This reference is
++ * automatically dropped when breaking out of the loop which will eventually
++ * free up the current fence element.
+  */
+-#define dma_fence_unwrap_for_each(fence, cursor, head)			\
+-	for (fence = dma_fence_unwrap_first(head, cursor); fence;	\
+-	     fence = dma_fence_unwrap_next(cursor))
++#define dma_fence_unwrap_for_each(fence, head) \
++	__dma_fence_unwrap_for_each(fence, __UNIQUE_ID(cursor), head)
+ 
+ struct dma_fence *__dma_fence_unwrap_merge(size_t num_fences,
+-					   struct dma_fence **fences,
+-					   struct dma_fence_unwrap *cursors);
++					   struct dma_fence **fences);
+ 
+ size_t dma_fence_dedup_array(struct dma_fence **array, size_t num_fences);
+ 
+@@ -68,12 +89,11 @@ size_t dma_fence_dedup_array(struct dma_fence **array, size_t num_fences);
+  * Returns NULL on memory allocation failure, a dma_fence object representing
+  * all the given fences otherwise.
+  */
+-#define dma_fence_unwrap_merge(...)					\
+-	({								\
+-		struct dma_fence *__f[] = { __VA_ARGS__ };		\
+-		struct dma_fence_unwrap __c[ARRAY_SIZE(__f)];		\
+-									\
+-		__dma_fence_unwrap_merge(ARRAY_SIZE(__f), __f, __c);	\
++#define dma_fence_unwrap_merge(...)				\
++	({							\
++		struct dma_fence *__f[] = { __VA_ARGS__ };	\
++								\
++		__dma_fence_unwrap_merge(ARRAY_SIZE(__f), __f);	\
+ 	})
+ 
+ #endif
+diff --git a/include/uapi/drm/drm_fourcc.h b/include/uapi/drm/drm_fourcc.h
+index 0bb049f..2c9f56d 100644
+--- a/include/uapi/drm/drm_fourcc.h
++++ b/include/uapi/drm/drm_fourcc.h
+@@ -820,13 +820,63 @@ extern "C" {
+ /*
+  * Qualcomm Compressed Format
+  *
+- * Refers to a compressed variant of the base format that is compressed.
+- * Implementation may be platform and base-format specific.
+- *
+- * Each macrotile consists of m x n (mostly 4 x 4) tiles.
+- * Pixel data pitch/stride is aligned with macrotile width.
+- * Pixel data height is aligned with macrotile height.
+- * Entire pixel data buffer is aligned with 4k(bytes).
++ * Universal Bandwidth Compression (UBWC), a lossless compression used by the
++ * GPU, display controller, video accelerators and camera. The compressed
++ * contents depend on the UBWC version and memory configuration of the
++ * platform and are only meant to be accessed by the hardware. The layout of
++ * the buffer depends only on the format and the size.
++ *
++ * Each plane consists of a metadata section followed by a data section, and
++ * the planes follow each other, all in the buffer referenced by handles[0],
++ * starting at offsets[0]. Each section starts on a 4096-byte boundary and its
++ * size is rounded up to a multiple of 4096 bytes. The metadata holds one byte
++ * for each tile of the data. pitches[0] is the stride of the first plane's
++ * data and must match the value below; all other strides and offsets are
++ * computed from the width and height of the framebuffer.
++ *
++ * For a width x height framebuffer, with subsampled planes being
++ * DIV_ROUND_UP(width, 2) x DIV_ROUND_UP(height, 2) samples:
++ *
++ * RGB formats with 2 or 4 bytes per pixel (cpp), one plane:
++ *   data: pitch ALIGN(width * cpp, 256), ALIGN(height, 16) lines
++ *   metadata: 16x4 pixel tiles, stride ALIGN(DIV_ROUND_UP(width, 16), 64),
++ *   ALIGN(DIV_ROUND_UP(height, 4), 16) lines
++ *
++ * DRM_FORMAT_NV12, two planes, Y then CbCr (V4L2_PIX_FMT_QC08C):
++ *   Y data: pitch ALIGN(width, 128), ALIGN(height, 32) lines
++ *   Y metadata: 32x8 pixel tiles, stride ALIGN(DIV_ROUND_UP(width, 32), 64),
++ *   ALIGN(DIV_ROUND_UP(height, 8), 16) lines
++ *   CbCr data: pitch ALIGN(width, 128),
++ *   ALIGN(DIV_ROUND_UP(height, 2), 32) lines
++ *   CbCr metadata: 16x8 sample tiles,
++ *   stride ALIGN(DIV_ROUND_UP(DIV_ROUND_UP(width, 2), 16), 64),
++ *   ALIGN(DIV_ROUND_UP(DIV_ROUND_UP(height, 2), 8), 16) lines
++ *
++ * DRM_FORMAT_P010, two planes, Y then CbCr, 16 bits per sample:
++ *   Y data: pitch ALIGN(width * 2, 256), ALIGN(height, 16) lines
++ *   Y metadata: 32x4 pixel tiles, stride ALIGN(DIV_ROUND_UP(width, 32), 64),
++ *   ALIGN(DIV_ROUND_UP(height, 4), 16) lines
++ *   CbCr data: pitch ALIGN(width * 2, 256),
++ *   ALIGN(DIV_ROUND_UP(height, 2), 16) lines
++ *   CbCr metadata: 16x4 sample tiles,
++ *   stride ALIGN(DIV_ROUND_UP(DIV_ROUND_UP(width, 2), 16), 64),
++ *   ALIGN(DIV_ROUND_UP(DIV_ROUND_UP(height, 2), 4), 16) lines
++ *
++ * DRM_FORMAT_P030, two planes, Y then CbCr (V4L2_PIX_FMT_QC10C):
++ *   Y data: pitch DIV_ROUND_UP(width, 192) * 256, ALIGN(height, 16) lines
++ *   Y metadata: 48x4 pixel tiles, stride ALIGN(DIV_ROUND_UP(width, 48), 64),
++ *   ALIGN(DIV_ROUND_UP(height, 4), 16) lines
++ *   CbCr data: pitch DIV_ROUND_UP(width, 192) * 256,
++ *   ALIGN(DIV_ROUND_UP(height, 2), 16) lines
++ *   CbCr metadata: 24x4 sample tiles,
++ *   stride ALIGN(DIV_ROUND_UP(DIV_ROUND_UP(width, 2), 24), 64),
++ *   ALIGN(DIV_ROUND_UP(DIV_ROUND_UP(height, 2), 4), 16) lines
++ *
++ * Two-plane images are allocated as a single buffer holding both planes,
++ * with the CbCr metadata following the Y data, so the CbCr plane starts at
++ * offsets[0] + Y metadata size + Y data size. handles[1] must refer to the
++ * same buffer as handles[0]; offsets[1] and pitches[1] are ignored, userspace
++ * should set them to the CbCr plane offset and the CbCr data stride.
+  */
+ #define DRM_FORMAT_MOD_QCOM_COMPRESSED	fourcc_mod_code(QCOM, 1)
+ 
