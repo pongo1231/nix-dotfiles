@@ -1,0 +1,11 @@
+--- a/include/scsi/scsi_dbg.h
++++ b/include/scsi/scsi_dbg.h
+@@ -2,6 +2,8 @@
+ #ifndef _SCSI_SCSI_DBG_H
+ #define _SCSI_SCSI_DBG_H
+ 
++#include <scsi/scsi_proto.h>
++
+ struct scsi_cmnd;
+ struct scsi_device;
+ struct scsi_sense_hdr;

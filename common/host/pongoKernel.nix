@@ -225,6 +225,10 @@ in
             DRM_POWERVR n
           '';
         }
+        {
+          name = "scsi: include scsi_proto.h in scsi_dbg.h";
+          patch = patch /linux/20261221_scsi_dbg_include_proto.patch;
+        }
       ];
 
       kernelParams = [ "cfi=kcfi" ];
