@@ -12,7 +12,7 @@
   (
     final: prev:
     let
-      rev = "a1f4465b17fad34fdad9bb125ab186cb25f76501";
+      rev = "879cb38655bcb2fa662a0f4b3b0fcde66bcc05dd";
     in
     {
       name = builtins.replaceStrings [ prev.version ] [ final.version ] prev.name;
@@ -22,7 +22,7 @@
         owner = "openzfs";
         repo = "zfs";
         inherit rev;
-        hash = "sha256-o8BO3YgspPxO3ygSnd+sHzYeqc1JI/1Z64vef7h0ols=";
+        hash = "sha256-PrXr6aH6Np9K7FQr36FfyCExUNbH310wijZxUKrKYTk=";
       };
 
       meta = prev.meta // {

@@ -6,8 +6,8 @@
 }:
 let
   src = fetchurl {
-    url = "https://github.com/esengine/DeepSeek-Reasonix/archive/051239b633604195c8449f13df31024dee7d3cc9.tar.gz";
-    hash = "sha256-WTcDCglrJB9j/Z/qKOsai0ZnX0pKYzlmd3vCf9wl5cQ=";
+    url = "https://github.com/esengine/DeepSeek-Reasonix/archive/cd20bb50be3b1eac5fad0648373a158c35767ae4.tar.gz";
+    hash = "sha256-70LMRFWs13EEWRqejFqE9caw3yNJhsJ861IucF0glaY=";
   };
 
   vendor = stdenv.mkDerivation {

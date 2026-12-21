@@ -80,12 +80,12 @@ in
   };
 
   lsfg-vk = prev.lsfg-vk.overrideAttrs (prevAttrs: {
-    version = "2.0.0";
+    version = "2.1.0-rc1";
 
     src = final.fetchgit {
       url = "https://git.lsfg-vk.dev/lsfg-vk.git";
-      rev = "bdcea47610dc45323b3d600d450391f69a35f181";
-      hash = "sha256-OpHKESE4F3zwMrKT7tJpg4mQAo2EBfE5BPR1jf909e8=";
+      rev = "fdd6e9bf5936cf2dc8666df8151bea972e8a8b86";
+      hash = "sha256-GCKspJCVNCc/ziwCjcFJ8Q2LC5yYL2aUcsCuZ+F2Ajc=";
     };
 
     postInstall = ''
@@ -111,9 +111,9 @@ in
     src = final.fetchFromGitHub {
       owner = "ValveSoftware";
       repo = "gamescope";
-      rev = "4c506b04cd1752271b0cd9ad53e959d7136e51f9";
+      rev = "f4e3e13c24109a44177348c9c5db33ab89535168";
       fetchSubmodules = true;
-      hash = "sha256-F85AlDDUgyodAGvVCUJpDMHkmwzmZKOsU/3/hIz97fA=";
+      hash = "sha256-GxRX0qcSQUU4PB1rl93jCS6d51XIDbhQCaJBZ1AljqM=";
     };
     patches = (prevAttrs.patches or [ ]) ++ [ (patch /gamescope/fsr1lite-ls1.patch) ];
   });

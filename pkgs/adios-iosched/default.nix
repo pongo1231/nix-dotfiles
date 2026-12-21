@@ -14,8 +14,8 @@ let
   # the built-in default scheduler (and to tweak setlocalversion), which is
   # exactly what building it out of tree avoids.
   adiosPatch = fetchurl {
-    url = "https://raw.githubusercontent.com/firelzrd/adios/6fa79e32d9a33a0d671b108074aca2b5df9cd967/patches/stable/0001-linux7.3-rc1-ADIOS-3.3.0r2.patch";
-    hash = "sha256-TxhvoGv7Dg4IMgy1Ojiv6+bZ6qXIIDlgFcWfmTv44bY=";
+    url = "https://raw.githubusercontent.com/firelzrd/adios/8e7feddde8a3bc5206f6592eaa16908be59bed68/patches/stable/0001-linux7.3-rc1-ADIOS-3.3.0r3.patch";
+    hash = "sha256-XPq3+G/oVaaw7VsQy2RDerhUHoDrQwlF1I+UUx+Cy2o=";
   };
 
   # Extract the `block/adios.c` part of the patch (1986 lines, matching the
@@ -28,7 +28,7 @@ let
 in
 stdenv.mkDerivation {
   pname = "adios-iosched";
-  version = "3.3.0r2-${kernel.version}";
+  version = "3.3.0r3-${kernel.version}";
 
   src = ./.;
 
