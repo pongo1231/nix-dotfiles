@@ -335,9 +335,9 @@ index d411417..f4284e4 100644
 +	Ls1Constants_t *pConstants = nullptr;
 +	VkSampler sampler = VK_NULL_HANDLE;
 +
-+	gamescope::OwningRc<CVulkanTexture> texA;
-+	gamescope::OwningRc<CVulkanTexture> texB;
-+	gamescope::OwningRc<CVulkanTexture> texC;
++	gamescope::PrivateRc<CVulkanTexture> texA;
++	gamescope::PrivateRc<CVulkanTexture> texB;
++	gamescope::PrivateRc<CVulkanTexture> texC;
 +
 +	uint32_t uSrcW = 0, uSrcH = 0, uDstW = 0, uDstH = 0;
 +	uint32_t uSrcFormat = 0;
@@ -567,7 +567,7 @@ index d411417..f4284e4 100644
 +	return true;
 +}
 +
-+static gamescope::OwningRc<CVulkanTexture> ls1_create_texture( uint32_t uWidth, uint32_t uHeight, uint32_t uFormat )
++static gamescope::PrivateRc<CVulkanTexture> ls1_create_texture( uint32_t uWidth, uint32_t uHeight, uint32_t uFormat )
 +{
 +	CVulkanTexture::createFlags createFlags;
 +	createFlags.bSampled = true;
@@ -575,7 +575,7 @@ index d411417..f4284e4 100644
 +	createFlags.bTransferSrc = true;
 +	createFlags.bTransferDst = true;
 +
-+	gamescope::OwningRc<CVulkanTexture> pTexture = new CVulkanTexture();
++	gamescope::PrivateRc<CVulkanTexture> pTexture = new CVulkanTexture();
 +	if ( !pTexture->BInit( uWidth, uHeight, 1u, uFormat, createFlags, nullptr ) )
 +		return nullptr;
 +
