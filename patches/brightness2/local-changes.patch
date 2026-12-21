@@ -1,14 +1,13 @@
-diff --git a/README.md b/README.md
-index 7d83796..f1acc56 100644
---- a/README.md
-+++ b/README.md
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/README.md /tmp/bright-new/README.md
+--- a/README.md	1970-01-01 01:00:01.000000000 +0100
++++ b/README.md	2026-12-21 14:02:34.748518713 +0100
 @@ -1,4 +1,4 @@
 -# Adjust Display Brightness 2
 +# Adjust Display Brightness
  
  Control your external monitors' brightness directly from GNOME Shell using
  DDC/CI. Adjust one display or all of them together, with optional controls for
-@@ -12,9 +12,11 @@ contrast, RGB levels, and your built-in display.
+@@ -12,9 +12,11 @@
  ## Features
  
  - Brightness sliders for individual displays and all displays together.
@@ -21,11 +20,10 @@ index 7d83796..f1acc56 100644
  - Contrast and RGB sliders for monitors that support them.
  - Show or hide display names, percentage labels, and brightness popups.
  
-diff --git a/docs/architecture.md b/docs/architecture.md
-index fec3a27..dd6eb96 100644
---- a/docs/architecture.md
-+++ b/docs/architecture.md
-@@ -11,6 +11,7 @@ Shell's brightness manager.
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/docs/architecture.md /tmp/bright-new/docs/architecture.md
+--- a/docs/architecture.md	1970-01-01 01:00:01.000000000 +0100
++++ b/docs/architecture.md	2026-12-21 14:02:34.748620074 +0100
+@@ -11,6 +11,7 @@
  | Startup, placement, shortcuts      | [BrightnessRuntime](../src/runtime/BrightnessRuntime.js)                          |
  | Scans and UI coordination          | [BrightnessMenuController](../src/ui/BrightnessMenuController.js)                 |
  | Display cache and writes           | [DisplayFeatureCoordinator](../src/services/display/DisplayFeatureCoordinator.js) |
@@ -33,7 +31,7 @@ index fec3a27..dd6eb96 100644
  | DDC/CI discovery and parsing       | [services/ddc/](../src/services/ddc/)                                             |
  | Subprocess lifetime                | [ProcessRunner](../src/services/ProcessRunner.js)                                 |
  | Menu and slider widgets            | [ui/menu/](../src/ui/menu/) and [ui/slider/](../src/ui/slider/)                   |
-@@ -26,6 +27,15 @@ in [Display.js](../src/services/display/Display.js).
+@@ -26,6 +27,15 @@
  ## Runtime behavior
  
  - New scans cancel previous ones. Cancelled results must not update state or UI.
@@ -49,7 +47,7 @@ index fec3a27..dd6eb96 100644
  - DDC commands run one at a time; queued writes keep the latest value per display feature.
    Subprocess results wait for child exit, including cancellation and timeout.
  - Cache updates synchronize sliders without writing back. Brightness writes have
-@@ -34,6 +44,9 @@ in [Display.js](../src/services/display/Display.js).
+@@ -34,6 +44,9 @@
    can be replaced immediately.
  - Missing feature replies are inconclusive. Automatically disable a newly enabled
    optional control only after conclusive unsupported responses.
@@ -59,10 +57,9 @@ index fec3a27..dd6eb96 100644
  - Each owner cancels pending work and releases its signals, sources, and actors
    during teardown. Feedback is also cancelled when brightness values or the menu
    are replaced.
-diff --git a/docs/troubleshooting.md b/docs/troubleshooting.md
-index dbf240e..04a8c1a 100644
---- a/docs/troubleshooting.md
-+++ b/docs/troubleshooting.md
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/docs/troubleshooting.md /tmp/bright-new/docs/troubleshooting.md
+--- a/docs/troubleshooting.md	1970-01-01 01:00:01.000000000 +0100
++++ b/docs/troubleshooting.md	2026-12-21 14:02:34.748675167 +0100
 @@ -10,6 +10,10 @@
  
  Contrast/RGB controls require readable values for those features; brightness support alone is insufficient.
@@ -74,10 +71,9 @@ index dbf240e..04a8c1a 100644
  ## Slow discovery or desktop stutter
  
  Compare terminal discovery; if it also stutters, monitor communication or the graphics driver may be responsible:
-diff --git a/src/metadata.json b/src/metadata.json
-index d30d4e9..0fd6ca9 100644
---- a/src/metadata.json
-+++ b/src/metadata.json
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/metadata.json /tmp/bright-new/src/metadata.json
+--- a/src/metadata.json	1970-01-01 01:00:01.000000000 +0100
++++ b/src/metadata.json	2026-12-21 14:02:34.748731343 +0100
 @@ -1,9 +1,9 @@
  {
      "description": "Control external monitor brightness via DDC/CI. Requires ddcutil and user access to I2C devices. You can copy logs and setup instructions to the clipboard.",
@@ -89,11 +85,10 @@ index d30d4e9..0fd6ca9 100644
 +    "shell-version": ["50", "51"],
      "url": "https://gitlab.com/bruno.englert/gnome-extension-brightness",
      "uuid": "gnome-extension-brightness2@bruno.englert.gitlab.com",
-     "version": 9
-diff --git a/src/schemas/org.gnome.shell.extensions.gnome-extension-brightness.gschema.xml b/src/schemas/org.gnome.shell.extensions.gnome-extension-brightness.gschema.xml
-index 95dcfdd..d7f8e00 100644
---- a/src/schemas/org.gnome.shell.extensions.gnome-extension-brightness.gschema.xml
-+++ b/src/schemas/org.gnome.shell.extensions.gnome-extension-brightness.gschema.xml
+     "donations": {
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/schemas/org.gnome.shell.extensions.gnome-extension-brightness.gschema.xml /tmp/bright-new/src/schemas/org.gnome.shell.extensions.gnome-extension-brightness.gschema.xml
+--- a/src/schemas/org.gnome.shell.extensions.gnome-extension-brightness.gschema.xml	1970-01-01 01:00:01.000000000 +0100
++++ b/src/schemas/org.gnome.shell.extensions.gnome-extension-brightness.gschema.xml	2026-12-21 14:02:34.748912864 +0100
 @@ -27,10 +27,19 @@
        <default>true</default>
        <summary>Show OSD when brightness changes</summary>
@@ -115,11 +110,10 @@ index 95dcfdd..d7f8e00 100644
      </key>
      <key type="b" name="show-log-button">
        <default>true</default>
-diff --git a/src/services/Settings.js b/src/services/Settings.js
-index 57ff249..43e743c 100644
---- a/src/services/Settings.js
-+++ b/src/services/Settings.js
-@@ -21,6 +21,7 @@ export const SETTINGS_KEYS = Object.freeze({
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/services/Settings.js /tmp/bright-new/src/services/Settings.js
+--- a/src/services/Settings.js	1970-01-01 01:00:01.000000000 +0100
++++ b/src/services/Settings.js	2026-12-21 14:02:34.748979209 +0100
+@@ -21,6 +21,7 @@
      SHOW_PANEL_LABEL: 'show-panel-label',
      SHOW_VALUE_LABEL: 'show-value-label',
      SLIDER_LAYOUT: 'slider-layout',
@@ -127,11 +121,10 @@ index 57ff249..43e743c 100644
      VERBOSE_DEBUGGING: 'verbose-debugging',
  });
  
-diff --git a/src/services/display/Display.js b/src/services/display/Display.js
-index 225d5eb..1c72f15 100644
---- a/src/services/display/Display.js
-+++ b/src/services/display/Display.js
-@@ -8,10 +8,20 @@ import {clamp} from '../NumberUtils.js';
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/services/display/Display.js /tmp/bright-new/src/services/display/Display.js
+--- a/src/services/display/Display.js	1970-01-01 01:00:01.000000000 +0100
++++ b/src/services/display/Display.js	2026-12-21 14:02:34.749059189 +0100
+@@ -8,10 +8,20 @@
  export const DISPLAY_KIND = Object.freeze({
      EXTERNAL: 'external',
      INTERNAL: 'internal',
@@ -152,11 +145,10 @@ index 225d5eb..1c72f15 100644
  export const DISPLAY_QUERY_STATUS = Object.freeze({
      OK: 'ok',
      MISSING_BINARY: 'missing-binary',
-diff --git a/src/services/display/DisplayFeatureCoordinator.js b/src/services/display/DisplayFeatureCoordinator.js
-index fdbdb9c..90c4df9 100644
---- a/src/services/display/DisplayFeatureCoordinator.js
-+++ b/src/services/display/DisplayFeatureCoordinator.js
-@@ -8,7 +8,9 @@ import {clamp} from '../NumberUtils.js';
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/services/display/DisplayFeatureCoordinator.js /tmp/bright-new/src/services/display/DisplayFeatureCoordinator.js
+--- a/src/services/display/DisplayFeatureCoordinator.js	1970-01-01 01:00:01.000000000 +0100
++++ b/src/services/display/DisplayFeatureCoordinator.js	2026-12-21 14:02:34.749213479 +0100
+@@ -8,7 +8,9 @@
  import {SETTINGS_KEYS} from '../Settings.js';
  import {
      DISPLAY_FEATURES,
@@ -166,7 +158,7 @@ index fdbdb9c..90c4df9 100644
      hasReadableFeatureRange,
      sanitizeFeatureValue,
  } from './Display.js';
-@@ -33,6 +35,7 @@ export class DisplayFeatureCoordinator {
+@@ -33,6 +35,7 @@
      #settings;
      #ddcClient;
      #brightnessManager;
@@ -174,7 +166,7 @@ index fdbdb9c..90c4df9 100644
      #displays = null;
  
      /**
-@@ -40,11 +43,13 @@ export class DisplayFeatureCoordinator {
+@@ -40,11 +43,13 @@
       * @param {Gio.Settings} params.settings - Extension settings.
       * @param {import('../ddc/DdcClient.js').DdcClient} params.ddcClient - Writes external displays.
       * @param {object} params.brightnessManager - `Main.brightnessManager`.
@@ -189,7 +181,7 @@ index fdbdb9c..90c4df9 100644
      }
  
      /**
-@@ -172,6 +177,25 @@ export class DisplayFeatureCoordinator {
+@@ -172,6 +177,25 @@
  
      #writeFeature(display, featureId, value) {
          const feature = display.features[featureId];
@@ -215,11 +207,9 @@ index fdbdb9c..90c4df9 100644
          const safeValue = sanitizeFeatureValue(
              featureId,
              value,
-diff --git a/src/services/display/MonitorLayout.js b/src/services/display/MonitorLayout.js
-new file mode 100644
-index 0000000..37f34e9
---- /dev/null
-+++ b/src/services/display/MonitorLayout.js
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/services/display/MonitorLayout.js /tmp/bright-new/src/services/display/MonitorLayout.js
+--- a/src/services/display/MonitorLayout.js	1970-01-01 01:00:00.000000000 +0100
++++ b/src/services/display/MonitorLayout.js	2026-12-21 14:02:34.749285214 +0100
 @@ -0,0 +1,70 @@
 +/**
 + * @fileoverview Logical monitors as the compositor orders them, with the
@@ -291,11 +281,9 @@ index 0000000..37f34e9
 +        }
 +    });
 +}
-diff --git a/src/services/display/SoftwareDimming.js b/src/services/display/SoftwareDimming.js
-new file mode 100644
-index 0000000..c948f77
---- /dev/null
-+++ b/src/services/display/SoftwareDimming.js
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/services/display/SoftwareDimming.js /tmp/bright-new/src/services/display/SoftwareDimming.js
+--- a/src/services/display/SoftwareDimming.js	1970-01-01 01:00:00.000000000 +0100
++++ b/src/services/display/SoftwareDimming.js	2026-12-21 14:02:34.749372899 +0100
 @@ -0,0 +1,177 @@
 +/**
 + * @fileoverview Per-monitor software dimming: a black layer above the Shell's
@@ -474,11 +462,9 @@ index 0000000..c948f77
 +        }
 +    }
 +}
-diff --git a/src/services/display/SoftwareDisplays.js b/src/services/display/SoftwareDisplays.js
-new file mode 100644
-index 0000000..e3c0586
---- /dev/null
-+++ b/src/services/display/SoftwareDisplays.js
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/services/display/SoftwareDisplays.js /tmp/bright-new/src/services/display/SoftwareDisplays.js
+--- a/src/services/display/SoftwareDisplays.js	1970-01-01 01:00:00.000000000 +0100
++++ b/src/services/display/SoftwareDisplays.js	2026-12-21 14:02:34.749506440 +0100
 @@ -0,0 +1,151 @@
 +/**
 + * @fileoverview Maps connected outputs to the software-dimming fallback: a
@@ -631,11 +617,10 @@ index 0000000..e3c0586
 +    }
 +    return displays;
 +}
-diff --git a/src/ui/BrightnessMenuController.js b/src/ui/BrightnessMenuController.js
-index f4110b9..fa9998c 100644
---- a/src/ui/BrightnessMenuController.js
-+++ b/src/ui/BrightnessMenuController.js
-@@ -17,6 +17,13 @@ import {
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/ui/BrightnessMenuController.js /tmp/bright-new/src/ui/BrightnessMenuController.js
+--- a/src/ui/BrightnessMenuController.js	1970-01-01 01:00:01.000000000 +0100
++++ b/src/ui/BrightnessMenuController.js	2026-12-21 14:02:46.202680462 +0100
+@@ -17,6 +17,13 @@
      DISPLAY_QUERY_STATUS,
  } from '../services/display/Display.js';
  import {DisplayFeatureCoordinator} from '../services/display/DisplayFeatureCoordinator.js';
@@ -649,7 +634,7 @@ index f4110b9..fa9998c 100644
  import {BrightnessOsd} from './BrightnessOsd.js';
  import {TroubleshootingDialogManager} from './dialog/TroubleshootingDialogManager.js';
  import BrightnessMenuView from './menu/BrightnessMenuView.js';
-@@ -36,6 +43,7 @@ const RENDER_KEYS = [
+@@ -36,6 +43,7 @@
  /** Settings that change which displays or features a scan finds. */
  const RESCAN_KEYS = [
      SETTINGS_KEYS.SHOW_INTERNAL_SLIDER,
@@ -657,7 +642,7 @@ index f4110b9..fa9998c 100644
      SETTINGS_KEYS.BRIGHTNESS_CONTROL_METHOD,
      SETTINGS_KEYS.SLIDER_LAYOUT,
      SETTINGS_KEYS.DISABLE_DISPLAY_STATE_CHECK,
-@@ -50,6 +58,10 @@ export default class BrightnessMenuController {
+@@ -50,6 +58,10 @@
      #logger;
      #extension;
      #coordinator;
@@ -668,7 +653,7 @@ index f4110b9..fa9998c 100644
      #menuView;
      #menuActions;
      #osd;
-@@ -63,6 +75,14 @@ export default class BrightnessMenuController {
+@@ -63,6 +75,14 @@
  
      #loadCancellable = null;
      #topologyRefreshId = 0;
@@ -683,7 +668,7 @@ index f4110b9..fa9998c 100644
  
      /**
       * @param {object} params - Dependencies.
-@@ -79,11 +99,15 @@ export default class BrightnessMenuController {
+@@ -79,11 +99,15 @@
          this.#ddcClient = ddcClient;
          this.#logger = logger;
          this.#extension = extension;
@@ -696,10 +681,10 @@ index f4110b9..fa9998c 100644
 +            softwareDimming: this.#softwareDimming,
          });
 +        this.#menu = menu;
-         this.#menuView = new BrightnessMenuView({
+         this.#menuView = new BrightnessMenuView({menu});
+         this.#menuActions = new MenuActionScheduler({
              menu,
-             extensionPath: extension.path,
-@@ -156,9 +180,26 @@ export default class BrightnessMenuController {
+@@ -153,11 +177,28 @@
              () => this.#onInternalBrightnessChanged(),
              this,
          );
@@ -715,8 +700,8 @@ index f4110b9..fa9998c 100644
              'monitors-changed',
 -            () => this.#queueTopologyRefresh(),
 +            () => this.#onTopologyChanged(),
-+            this,
-+        );
+             this,
+         );
 +        this.#menu.connectObject(
 +            'open-state-changed',
 +            (_menu, open) => {
@@ -724,10 +709,12 @@ index f4110b9..fa9998c 100644
 +                    this.#refreshIfStale();
 +                }
 +            },
-             this,
-         );
++            this,
++        );
          host.connectObject(
-@@ -169,9 +210,19 @@ export default class BrightnessMenuController {
+             'scroll-event',
+             (_actor, event) => this.handleScroll(event),
+@@ -166,9 +207,19 @@
  
          this.#menuView.showLoading();
          this.#queueTopologyRefresh();
@@ -747,7 +734,7 @@ index f4110b9..fa9998c 100644
          this.#osd.cancelPending();
          this.#osd = null;
          this.#removeTopologyRefresh();
-@@ -180,11 +231,16 @@ export default class BrightnessMenuController {
+@@ -177,11 +228,16 @@
              this.#loadCancellable = null;
          }
          this.#menuActions.destroy();
@@ -764,7 +751,7 @@ index f4110b9..fa9998c 100644
          this.#host.disconnectObject(this);
  
          this.#optionalControls.destroy();
-@@ -264,6 +320,66 @@ export default class BrightnessMenuController {
+@@ -261,6 +317,66 @@
          return Clutter.EVENT_STOP;
      }
  
@@ -831,7 +818,7 @@ index f4110b9..fa9998c 100644
      #queueTopologyRefresh() {
          this.#removeTopologyRefresh();
          this.#topologyRefreshId = GLib.timeout_add(
-@@ -286,9 +402,15 @@ export default class BrightnessMenuController {
+@@ -283,9 +399,15 @@
  
      async #loadDisplays() {
          this.#osd.cancelPending();
@@ -849,7 +836,7 @@ index f4110b9..fa9998c 100644
          const requestedFeatures = this.#optionalControls.getRequestedFeatures();
          const cancellable = new Gio.Cancellable();
          this.#loadCancellable = cancellable;
-@@ -315,7 +437,6 @@ export default class BrightnessMenuController {
+@@ -312,7 +434,6 @@
          }
          this.#loadCancellable = null;
  
@@ -857,7 +844,7 @@ index f4110b9..fa9998c 100644
          this.#detection = {
              detectStatus: result.detectStatus,
              detectErrorText: result.detectErrorText,
-@@ -323,10 +444,112 @@ export default class BrightnessMenuController {
+@@ -320,12 +441,114 @@
          this.#logger.info(
              `display scan found ${result.displays.length} external display(s), status ${result.detectStatus}`,
          );
@@ -876,8 +863,8 @@ index f4110b9..fa9998c 100644
 +        if (this.#topologyGeneration !== generation) {
 +            this.requestRefresh();
 +        }
-+    }
-+
+     }
+ 
 +    /**
 +     * Connected logical monitors, in Shell index order, with their connectors.
 +     *
@@ -969,14 +956,15 @@ index f4110b9..fa9998c 100644
 +            new Set(software.map((display) => display.id)),
 +        );
 +        return [...externalDisplays, ...software];
-     }
- 
++    }
++
      /** Rebuild the rows from cached displays once the menu is closed. */
-diff --git a/src/ui/dialog/SelectableText.js b/src/ui/dialog/SelectableText.js
-index cf3477b..cabba1e 100644
---- a/src/ui/dialog/SelectableText.js
-+++ b/src/ui/dialog/SelectableText.js
-@@ -3,14 +3,34 @@ import Clutter from 'gi://Clutter';
+     #requestRender() {
+         if (this.#coordinator.displays !== null) {
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/ui/dialog/SelectableText.js /tmp/bright-new/src/ui/dialog/SelectableText.js
+--- a/src/ui/dialog/SelectableText.js	1970-01-01 01:00:01.000000000 +0100
++++ b/src/ui/dialog/SelectableText.js	2026-12-21 14:02:34.750273792 +0100
+@@ -3,14 +3,34 @@
  import GObject from 'gi://GObject';
  import {gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
  
@@ -1015,24 +1003,24 @@ index cf3477b..cabba1e 100644
                  if (key === Clutter.KEY_a || key === Clutter.KEY_A) {
                      this.clutter_text.set_selection(0, -1);
                      return Clutter.EVENT_STOP;
-@@ -18,12 +38,56 @@ const ReadOnlyEntry = GObject.registerClass(
+@@ -18,13 +38,57 @@
                  if (key === Clutter.KEY_c || key === Clutter.KEY_C) {
                      return super.vfunc_key_press_event(event);
                  }
 +                return Clutter.EVENT_STOP;
-+            }
+             }
 +            if (shift && key === Clutter.KEY_Insert) {
 +                return Clutter.EVENT_STOP;
 +            }
 +            if (isEditingKey(key)) {
 +                return Clutter.EVENT_STOP;
-             }
++            }
              return Clutter.EVENT_PROPAGATE;
          }
      },
  );
  
-+/**
+ /**
 + * Text-level guard. Shell 51 delivers key presses straight to the focused text
 + * actor, bypassing the entry, so the same rules are applied there.
 + *
@@ -1069,10 +1057,11 @@ index cf3477b..cabba1e 100644
 +    });
 +}
 +
- /**
++/**
   * Creates a read-only St.Entry whose contents can be selected and copied.
   *
-@@ -60,6 +124,7 @@ function createSelectableText({
+  * @param {object} [options] - Entry options.
+@@ -60,6 +124,7 @@
      textActor.cursor_visible = true;
      textActor.single_line_mode = false;
      textActor.line_wrap = lineWrap;
@@ -1080,10 +1069,9 @@ index cf3477b..cabba1e 100644
  
      return entry;
  }
-diff --git a/src/ui/menu/DisplayLabel.js b/src/ui/menu/DisplayLabel.js
-index a45edac..18341df 100644
---- a/src/ui/menu/DisplayLabel.js
-+++ b/src/ui/menu/DisplayLabel.js
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/ui/menu/DisplayLabel.js /tmp/bright-new/src/ui/menu/DisplayLabel.js
+--- a/src/ui/menu/DisplayLabel.js	1970-01-01 01:00:01.000000000 +0100
++++ b/src/ui/menu/DisplayLabel.js	2026-12-21 14:02:34.750350456 +0100
 @@ -1,5 +1,6 @@
  import {gettext as _} from 'resource:///org/gnome/shell/extensions/extension.js';
  import {DISPLAY_KIND} from '../../services/display/Display.js';
@@ -1091,7 +1079,7 @@ index a45edac..18341df 100644
  
  /**
   * Brands for common EDID manufacturer codes (PNP IDs). Codes not listed here
-@@ -61,6 +62,23 @@ export function getDisplayLabels(display) {
+@@ -61,6 +62,23 @@
      if (display.kind === DISPLAY_KIND.INTERNAL) {
          return {label: _('Internal'), accessibleLabel: _('Internal')};
      }
@@ -1115,30 +1103,28 @@ index a45edac..18341df 100644
  
      const brand = getBrand(display);
      const location = getLocation(display);
-diff --git a/src/ui/prefs/RowDefinitions.js b/src/ui/prefs/RowDefinitions.js
-index 31e550d..1fc78fd 100644
---- a/src/ui/prefs/RowDefinitions.js
-+++ b/src/ui/prefs/RowDefinitions.js
-@@ -61,6 +61,14 @@ function createControlRows(_) {
-                 'Control the built-in display alongside external monitors.',
-             ),
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/src/ui/prefs/RowDefinitions.js /tmp/bright-new/src/ui/prefs/RowDefinitions.js
+--- a/src/ui/prefs/RowDefinitions.js	1970-01-01 01:00:01.000000000 +0100
++++ b/src/ui/prefs/RowDefinitions.js	2026-12-21 14:02:34.750516057 +0100
+@@ -63,6 +63,14 @@
          },
-+        {
-+            kind: 'switch',
+         {
+             kind: 'switch',
 +            key: SETTINGS_KEYS.SOFTWARE_DIMMING,
 +            title: _('Software Dimming'),
 +            subtitle: _(
 +                'Dim monitors that cannot be controlled over DDC/CI by darkening their image instead of the backlight. This needs no I2C access.',
 +            ),
 +        },
-         {
-             kind: 'switch',
++        {
++            kind: 'switch',
              key: SETTINGS_KEYS.SHOW_CONTRAST_SLIDER,
-diff --git a/tests/DisplayFeatureCoordinator.test.js b/tests/DisplayFeatureCoordinator.test.js
-index 55c46ca..a0eb03d 100644
---- a/tests/DisplayFeatureCoordinator.test.js
-+++ b/tests/DisplayFeatureCoordinator.test.js
-@@ -23,6 +23,7 @@ function createHarness({
+             title: _('Show Contrast Controls'),
+             subtitle: _(
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/tests/DisplayFeatureCoordinator.test.js /tmp/bright-new/tests/DisplayFeatureCoordinator.test.js
+--- a/tests/DisplayFeatureCoordinator.test.js	1970-01-01 01:00:01.000000000 +0100
++++ b/tests/DisplayFeatureCoordinator.test.js	2026-12-21 14:02:34.750706194 +0100
+@@ -23,6 +23,7 @@
      displays = [],
      scale = null,
      includeInternal = false,
@@ -1146,7 +1132,7 @@ index 55c46ca..a0eb03d 100644
  } = {}) {
      const settings = {
          allowZero: false,
-@@ -44,6 +45,7 @@ function createHarness({
+@@ -44,6 +45,7 @@
              setDisplayFeature: (...write) => ddcWrites.push(write),
          },
          brightnessManager,
@@ -1154,7 +1140,7 @@ index 55c46ca..a0eb03d 100644
      });
      coordinator.replaceExternalDisplays(displays);
      return {coordinator, settings, ddcWrites, brightnessManager};
-@@ -331,3 +333,78 @@ await test('mean brightness is zero without readable displays', () => {
+@@ -331,3 +333,78 @@
      assertEqual(coordinator.getBrightnessRatio(), 0);
      assertDeepEqual(coordinator.adjustAllBrightness(0.1).updates, []);
  });
@@ -1233,10 +1219,9 @@ index 55c46ca..a0eb03d 100644
 +    assertEqual(softwareDimming.ratios.get(display.id), 0.4);
 +    assertEqual(Math.round(coordinator.getBrightnessRatio() * 100) / 100, 0.4);
 +});
-diff --git a/tests/SettingsSchema.test.js b/tests/SettingsSchema.test.js
-index 48a32b5..1ea728a 100644
---- a/tests/SettingsSchema.test.js
-+++ b/tests/SettingsSchema.test.js
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/tests/SettingsSchema.test.js /tmp/bright-new/tests/SettingsSchema.test.js
+--- a/tests/SettingsSchema.test.js	1970-01-01 01:00:01.000000000 +0100
++++ b/tests/SettingsSchema.test.js	2026-12-21 14:02:34.750878578 +0100
 @@ -1,5 +1,6 @@
  import GLib from 'gi://GLib';
  import {
@@ -1244,7 +1229,7 @@ index 48a32b5..1ea728a 100644
      OPTIONAL_CONTROL_STATUS,
      SETTINGS_KEYS,
      SETTING_RANGES,
-@@ -78,7 +79,11 @@ await test('settings constants, metadata, and schema stay in sync', () => {
+@@ -78,7 +79,11 @@
          `invalid schema path: ${settingsPath}`,
      );
      assertEqual(metadata['settings-schema'], schemaId, 'metadata schema id');
@@ -1257,7 +1242,7 @@ index 48a32b5..1ea728a 100644
      const shortcutUi = new TextDecoder().decode(
          GLib.file_get_contents(
              GLib.filename_from_uri(
-@@ -196,3 +201,15 @@ await test('optional control status choices match the shared status contract', (
+@@ -196,3 +201,15 @@
          assertDeepEqual(actual, expected, `choices for ${key}`);
      }
  });
@@ -1273,11 +1258,9 @@ index 48a32b5..1ea728a 100644
 +        'button-location default',
 +    );
 +});
-diff --git a/tests/SoftwareDisplays.test.js b/tests/SoftwareDisplays.test.js
-new file mode 100644
-index 0000000..338678d
---- /dev/null
-+++ b/tests/SoftwareDisplays.test.js
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/tests/SoftwareDisplays.test.js /tmp/bright-new/tests/SoftwareDisplays.test.js
+--- a/tests/SoftwareDisplays.test.js	1970-01-01 01:00:00.000000000 +0100
++++ b/tests/SoftwareDisplays.test.js	2026-12-21 14:02:34.750949632 +0100
 @@ -0,0 +1,201 @@
 +import {
 +    DISPLAY_KIND,
@@ -1480,11 +1463,10 @@ index 0000000..338678d
 +        'nothing stays attached without monitors',
 +    );
 +});
-diff --git a/tests/run-prefs.sh b/tests/run-prefs.sh
-index 99d8917..9db8dff 100755
---- a/tests/run-prefs.sh
-+++ b/tests/run-prefs.sh
-@@ -9,7 +9,7 @@ cleanup() {
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/tests/run-prefs.sh /tmp/bright-new/tests/run-prefs.sh
+--- a/tests/run-prefs.sh	1970-01-01 01:00:01.000000000 +0100
++++ b/tests/run-prefs.sh	2026-12-21 14:02:34.751044350 +0100
+@@ -9,7 +9,7 @@
          kill "$BROADWAY_PID" 2>/dev/null || true
          wait "$BROADWAY_PID" 2>/dev/null || true
      fi
@@ -1493,11 +1475,10 @@ index 99d8917..9db8dff 100755
  }
  trap cleanup EXIT
  
-diff --git a/tests/run-shell.sh b/tests/run-shell.sh
-index ff087cf..372b96d 100755
---- a/tests/run-shell.sh
-+++ b/tests/run-shell.sh
-@@ -4,7 +4,9 @@ set -euo pipefail
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/tests/run-shell.sh /tmp/bright-new/tests/run-shell.sh
+--- a/tests/run-shell.sh	1970-01-01 01:00:01.000000000 +0100
++++ b/tests/run-shell.sh	2026-12-21 14:02:34.751091448 +0100
+@@ -4,7 +4,9 @@
  ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
  
  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/brightness-shell-tests.XXXXXX")"
@@ -1508,7 +1489,7 @@ index ff087cf..372b96d 100755
  STAGE_DIR="$WORK_DIR/stage"
  ARCHIVE="$WORK_DIR/ui-fixture.shell-extension.zip"
  LOG="$WORK_DIR/shell.log"
-@@ -48,7 +50,12 @@ if (( status != 0 )); then
+@@ -48,7 +50,12 @@
      echo "Error: isolated Shell UI tests exited with status $status." >&2
      exit "$status"
  fi
@@ -1522,11 +1503,10 @@ index ff087cf..372b96d 100755
      echo 'Error: isolated Shell reported a JavaScript error or critical.' >&2
      exit 1
  fi
-diff --git a/tests/shell/ui.js b/tests/shell/ui.js
-index a28406f..af5a549 100644
---- a/tests/shell/ui.js
-+++ b/tests/shell/ui.js
-@@ -106,6 +106,12 @@ export async function run() {
+diff -r /nix/store/m06fvclbq2akkklxb4m8m10idnnvrdpy-gnome-extension-brightness-bbfc7383728cbc19ce15dacaf92c7a0be5eefeff.tar.gz/tests/shell/ui.js /tmp/bright-new/tests/shell/ui.js
+--- a/tests/shell/ui.js	1970-01-01 01:00:01.000000000 +0100
++++ b/tests/shell/ui.js	2026-12-21 14:02:34.751339875 +0100
+@@ -107,6 +107,12 @@
          load('ui/menu/DisplayLabel.js'),
      ]);
      const settings = extension.getSettings();
@@ -1539,7 +1519,7 @@ index a28406f..af5a549 100644
      const hostParams = (ddcClient, logger) => ({
          settings,
          ddcClient,
-@@ -398,6 +404,38 @@ export async function run() {
+@@ -396,6 +402,38 @@
              {label: 'DP-3', accessibleLabel: 'DP-3'},
              'no identity at all',
          );
@@ -1578,7 +1558,7 @@ index a28406f..af5a549 100644
      });
  
      await test('individual, aggregate and relative input share coordinator results', () => {
-@@ -1288,6 +1326,134 @@ export async function run() {
+@@ -1298,6 +1336,134 @@
          }
      });
  
