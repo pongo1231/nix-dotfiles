@@ -28,12 +28,12 @@
       ];
 
       directx-headers = pkgs.directx-headers.overrideAttrs (old: {
-        version = "1.620.2";
+        version = "1.621.0";
         src = pkgs.fetchFromGitHub {
           owner = "microsoft";
           repo = "DirectX-Headers";
-          rev = "v1.620.2";
-          hash = "sha256-o6FvnPSk+02/Q2Wwhmyc7y97A9OD03VEB+ybMV7jgS4=";
+          rev = "v1.621.0";
+          hash = "sha256-UaacWxnjBZ+k3NsWF4iUp1DaCNmDEIEZWGOXadl3eMw=";
         };
       });
     }).overrideAttrs
@@ -44,8 +44,8 @@
           domain = "gitlab.freedesktop.org";
           owner = "mesa";
           repo = "mesa";
-          rev = "8e67fb42c786170b5b9dad9b6fa7c82a22a932dc";
-          hash = "sha256-MQNuziz5+hv4c0fIc8JYaUf+XavsLz4jb7DmbrGMmTM=";
+          rev = "4c94de19e92b32989cf61b598c52a995694ac56f";
+          hash = "sha256-A0cUFDjAFdXceWWlEsTlcuMskb7NDhoxXGAxJwuF2oY=";
         };
 
         venusProtocolSrc = pkgs.fetchFromGitLab {
