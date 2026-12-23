@@ -124,6 +124,8 @@
   networking.hostId = "a1f92a1f";
 
   services = {
+    displayManager.gdm.enable = false;
+
     sunshine = {
       enable = true;
       capSysAdmin = true;

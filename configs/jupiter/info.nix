@@ -1,6 +1,6 @@
 {
   roles = [
     "graphical"
-    "plasma"
+    "gnome"
   ];
 }

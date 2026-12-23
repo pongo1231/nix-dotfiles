@@ -43,7 +43,7 @@
       enable = true;
       autoStart = true;
       user = "pongo";
-      desktopSession = "plasma";
+      desktopSession = "gnome";
       #environment.ENABLE_GAMESCOPE_WSI = "0";
     };
 
