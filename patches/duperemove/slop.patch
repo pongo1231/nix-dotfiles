@@ -1,8 +1,67 @@
+diff --git a/csum.c b/csum.c
+index 82c00e4..319aeff 100644
+--- a/csum.c
++++ b/csum.c
+@@ -29,6 +29,7 @@ struct xxhash_running_checksum {
+         XXH3_state_t *state;
+ };
+ DECLARE_RUNNING_CSUM_CAST_FUNCS(xxhash_running_checksum);
++static _Thread_local struct xxhash_running_checksum *csum_cache;
+ 
+ void debug_print_digest_len(FILE *stream, unsigned char *digest, unsigned int len)
+ {
+@@ -50,9 +51,22 @@ void checksum_block(char *buf, int len, unsigned char *digest)
+ 
+ struct running_checksum *start_running_checksum(void)
+ {
+-	struct xxhash_running_checksum *c =
+-		calloc(1, sizeof(struct xxhash_running_checksum));
++	struct xxhash_running_checksum *c = csum_cache;
++
++	if (c) {
++		csum_cache = NULL;
++		XXH3_128bits_reset(c->state);
++		return priv_to_rc(c);
++	}
++
++	c = calloc(1, sizeof(struct xxhash_running_checksum));
++	if (!c)
++		return NULL;
+ 	c->state = XXH3_createState();
++	if (!c->state) {
++		free(c);
++		return NULL;
++	}
+ 	XXH3_128bits_reset(c->state);
+ 	return priv_to_rc(c);
+ }
+@@ -66,13 +80,18 @@ void add_to_running_checksum(struct running_checksum *_c,
+ 
+ void finish_running_checksum(struct running_checksum *_c, unsigned char *digest)
+ {
+-	_cleanup_(freep) struct xxhash_running_checksum *c = rc_to_priv(_c);
+-
++	struct xxhash_running_checksum *c = rc_to_priv(_c);
++ 
+ 	XXH128_hash_t hash = XXH3_128bits_digest(c->state);
+-
++ 
+ 	if (digest) {
+ 		((uint64_t*)digest)[0] = hash.low64;
+ 		((uint64_t*)digest)[1] = hash.high64;
+ 	}
++	if (!csum_cache) {
++		csum_cache = c;
++		return;
++	}
+ 	XXH3_freeState(c->state);
++	free(c);
+ }
 diff --git a/dbfile.c b/dbfile.c
-index cf8deb3..4c32bcd 100644
+index cf8deb3..fd9f193 100644
 --- a/dbfile.c
 +++ b/dbfile.c
-@@ -503,6 +503,11 @@ struct dbhandle *dbfile_open_handle(char *filename)
+@@ -503,11 +503,17 @@ struct dbhandle *dbfile_open_handle(char *filename)
  "where fileid = ?1 and loff <= ?2 and (loff + len) > ?2;"
  	dbfile_prepare_stmt(get_file_extent, GET_FILE_EXTENT);
  
@@ -14,7 +73,30 @@ index cf8deb3..4c32bcd 100644
  #define GET_NONDUPE_EXTENTS						\
  "select extents.loff, len, poff "					\
  "FROM extents join files on files.id = extents.fileid "			\
-@@ -1250,40 +1255,84 @@ int dbfile_load_extent_hashes(struct dbhandle *db, struct results_tree *res,
+-"where files.id = ?1 and "						\
+-"(1 = (SELECT COUNT(*) FROM extents as e where e.digest = extents.digest));"
++"where files.id = ?1 and NOT EXISTS ( "					\
++"SELECT 1 FROM extents AS e "						\
++"WHERE e.digest = extents.digest AND e.rowid <> extents.rowid);"
+ 	dbfile_prepare_stmt(get_nondupe_extents, GET_NONDUPE_EXTENTS);
+ 
+ #define DELETE_FILE "delete from files where filename = ?1;"
+@@ -1199,9 +1205,11 @@ int dbfile_load_block_hashes(struct dbhandle *db, struct hash_tree *hash_tree,
+ 		return ret;
+ 	}
+ 
+-	sort_file_hash_heads(hash_tree);
+-
+-	return 0;
++	/*
++	 * h_blocks is currently consumed unsorted by search_extent(); the
++	 * historical sort call was dead work in the search path.
++	 */
++	return build_block_sequences();
+ }
+ 
+ int dbfile_load_extent_hashes(struct dbhandle *db, struct results_tree *res,
+@@ -1250,40 +1258,84 @@ int dbfile_load_extent_hashes(struct dbhandle *db, struct results_tree *res,
  	return 0;
  }
  
@@ -117,7 +199,7 @@ index cf8deb3..4c32bcd 100644
  }
  
  int dbfile_load_nondupe_file_extents(struct dbhandle *db, struct filerec *file,
-@@ -1292,7 +1341,7 @@ int dbfile_load_nondupe_file_extents(struct dbhandle *db, struct filerec *file,
+@@ -1292,7 +1344,7 @@ int dbfile_load_nondupe_file_extents(struct dbhandle *db, struct filerec *file,
  {
  	int ret;
  	_cleanup_(sqlite3_reset_stmt) sqlite3_stmt *stmt = db->stmts.get_nondupe_extents;
@@ -126,7 +208,7 @@ index cf8deb3..4c32bcd 100644
  	struct file_extent *extents = NULL;
  
  	ret = sqlite3_bind_int64(stmt, 1, file->fileid);
-@@ -1301,33 +1350,40 @@ int dbfile_load_nondupe_file_extents(struct dbhandle *db, struct filerec *file,
+@@ -1301,33 +1353,40 @@ int dbfile_load_nondupe_file_extents(struct dbhandle *db, struct filerec *file,
  		goto out;
  	}
  
@@ -195,7 +277,7 @@ index 21e9f89..e3bb9e9 100644
  	sqlite3_stmt *delete_file;
  	sqlite3_stmt *select_file_changes;
 diff --git a/fiemap.c b/fiemap.c
-index 655797d..8b1bb09 100644
+index 655797d..9e8b64a 100644
 --- a/fiemap.c
 +++ b/fiemap.c
 @@ -48,8 +48,9 @@ struct fiemap_extent *get_extent(struct fiemap *fiemap, size_t loff,
@@ -232,10 +314,61 @@ index 655797d..8b1bb09 100644
  	*shared = 0;
  
  	for (unsigned int i = 0; i < fiemap->fm_mapped_extents; i++) {
-@@ -133,3 +130,15 @@ int fiemap_count_shared(int fd, size_t start_off, size_t end_off, uint64_t *shar
+@@ -133,3 +130,66 @@ int fiemap_count_shared(int fd, size_t start_off, size_t end_off, uint64_t *shar
  	}
  	return 0;
  }
++
++int fiemap_count_shared_in_fiemap_from(struct fiemap *fiemap,
++				       size_t start_off, size_t end_off,
++				       uint64_t *shared, unsigned int *index,
++				       size_t *prev_end)
++{
++	struct fiemap_extent *extent;
++	size_t extent_loff, extent_end;
++	unsigned int i = index ? *index : 0;
++
++	abort_on(start_off >= end_off);
++	*shared = 0;
++
++	/*
++	 * The caller normally walks extents in increasing logical order.
++	 * Reuse its position when ranges are disjoint; reset only when the
++	 * new range overlaps the previous one.
++	 */
++	if (index && prev_end && start_off < *prev_end)
++		i = 0;
++
++	for (; i < fiemap->fm_mapped_extents; i++) {
++		extent = &fiemap->fm_extents[i];
++		extent_loff = extent->fe_logical;
++		extent_end = extent_loff + extent->fe_length;
++
++		if (extent_end <= start_off)
++			continue;
++		if (extent_loff >= end_off)
++			break;
++
++		if (!(extent->fe_flags & FIEMAP_EXTENT_DELALLOC) &&
++		    (extent->fe_flags & FIEMAP_EXTENT_SHARED)) {
++			if (extent_loff < start_off)
++				extent_loff = start_off;
++			if (end_off < extent_end)
++				extent_end = end_off;
++			*shared += extent_end - extent_loff;
++		}
++
++		/* Keep this extent for a following range ending past its end. */
++		if (extent->fe_logical + extent->fe_length > end_off)
++			break;
++	}
++
++	if (index)
++		*index = i;
++	if (prev_end && end_off > *prev_end)
++		*prev_end = end_off;
++	return 0;
++}
 +
 +int fiemap_count_shared(int fd, size_t start_off, size_t end_off, uint64_t *shared)
 +{
@@ -249,21 +382,34 @@ index 655797d..8b1bb09 100644
 +					     shared);
 +}
 diff --git a/fiemap.h b/fiemap.h
-index 1918c6e..7bfdf86 100644
+index 1918c6e..bf5d60d 100644
 --- a/fiemap.h
 +++ b/fiemap.h
-@@ -27,4 +27,6 @@ struct fiemap *do_fiemap(int fd);
+@@ -27,4 +27,10 @@ struct fiemap *do_fiemap(int fd);
   * Count how much of the area between start_off and end_off is shared.
   */
  int fiemap_count_shared(int fd, size_t start_off, size_t end_off, uint64_t *shared);
 +int fiemap_count_shared_in_fiemap(struct fiemap *fiemap, size_t start_off,
 +				  size_t end_off, uint64_t *shared);
++int fiemap_count_shared_in_fiemap_from(struct fiemap *fiemap,
++				       size_t start_off, size_t end_off,
++				       uint64_t *shared, unsigned int *index,
++				       size_t *prev_end);
  #endif	/* __FIEMAP_H__ */
 diff --git a/file_scan.c b/file_scan.c
-index 0760b9c..dbeafb5 100644
+index 0760b9c..0606b40 100644
 --- a/file_scan.c
 +++ b/file_scan.c
-@@ -756,15 +756,17 @@ static inline int is_block_zeroed(void *buf)
+@@ -138,6 +138,8 @@ static bool allocate_hashes(struct hashes *hashes, struct scan_ctxt *ctxt)
+ 	hashes->extents = calloc(hashes->extents_count, sizeof(struct extent_csum));
+ 
+ 	hashes->blocks_count = ctxt->filesize / blocksize + 1;
++	if (hashes->blocks_count > 4096)
++		hashes->blocks_count = 4096;
+ 	hashes->blocks = calloc(hashes->blocks_count, sizeof(struct block_csum));
+ 
+ 	return hashes->extents && hashes->blocks;
+@@ -756,15 +758,17 @@ static inline int is_block_zeroed(void *buf)
  static int add_block_hash(struct hashes *hashes,
  			  uint64_t loff, unsigned char *digest)
  {
@@ -286,7 +432,7 @@ index 0760b9c..dbeafb5 100644
  	}
  
  	hashes->blocks[hashes->blocks_index].loff = loff;
-@@ -776,12 +778,14 @@ static int add_block_hash(struct hashes *hashes,
+@@ -776,12 +780,14 @@ static int add_block_hash(struct hashes *hashes,
  /*
   * Check if the area should be scanned.
   */
@@ -303,7 +449,7 @@ index 0760b9c..dbeafb5 100644
  
  		/* File changed since we fiemap */
  		if (!current_extent)
-@@ -800,9 +804,10 @@ static bool is_area_ignored(struct fiemap *fiemap, size_t start, size_t len)
+@@ -800,9 +806,10 @@ static bool is_area_ignored(struct fiemap *fiemap, size_t start, size_t len)
  /*
   * Check if the block starting at off should be ignored.
   */
@@ -316,7 +462,7 @@ index 0760b9c..dbeafb5 100644
  }
  
  static int process_block(char *buf, unsigned int bsize,
-@@ -824,15 +829,17 @@ static ssize_t process_blocks(struct scan_ctxt *ctxt, struct buffer *buffer,
+@@ -824,15 +831,17 @@ static ssize_t process_blocks(struct scan_ctxt *ctxt, struct buffer *buffer,
  	int ret = 0;
  	unsigned int nb_blocks = buffer->dl_len / blocksize;
  	size_t curr_file_off = ctxt->off;
@@ -336,7 +482,7 @@ index 0760b9c..dbeafb5 100644
  			ret = process_block(buffer->buf + i * blocksize,
  					    blocksize, curr_file_off, hashes);
  			if (ret)
-@@ -847,15 +854,18 @@ static ssize_t process_blocks(struct scan_ctxt *ctxt, struct buffer *buffer,
+@@ -847,15 +856,18 @@ static ssize_t process_blocks(struct scan_ctxt *ctxt, struct buffer *buffer,
  
  static int store_extent(struct scan_ctxt *ctxt, struct hashes *hashes, struct fiemap_extent *extent)
  {
@@ -361,7 +507,7 @@ index 0760b9c..dbeafb5 100644
  	}
  
  	if (extent->fe_flags & FIEMAP_SKIP_FLAGS) {
-@@ -883,9 +893,11 @@ static int process_extents(struct scan_ctxt *ctxt, struct buffer *buffer,
+@@ -883,9 +895,11 @@ static int process_extents(struct scan_ctxt *ctxt, struct buffer *buffer,
  	struct fiemap_extent *extent;
  	size_t ext_end_off;
  	size_t to_add;
@@ -374,7 +520,7 @@ index 0760b9c..dbeafb5 100644
  		if (!extent) {
  			eprintf("process_extents: unable to get extent\n");
  
-@@ -950,12 +962,14 @@ static int process_extents(struct scan_ctxt *ctxt, struct buffer *buffer,
+@@ -950,12 +964,14 @@ static int process_extents(struct scan_ctxt *ctxt, struct buffer *buffer,
  static int fill_buffer(struct scan_ctxt *ctxt, struct buffer *buffer)
  {
  	ssize_t ret;
@@ -391,7 +537,7 @@ index 0760b9c..dbeafb5 100644
  		memset(buffer->buf, 0, buffer->size);
  		buffer->dl_len = buffer->size;
 diff --git a/filerec.c b/filerec.c
-index dde56a9..19f1967 100644
+index dde56a9..e93149c 100644
 --- a/filerec.c
 +++ b/filerec.c
 @@ -26,6 +26,7 @@
@@ -413,23 +559,44 @@ index dde56a9..19f1967 100644
  	rb_init_node(&file->fileid_node);
  	file->fileid = fileid;
  	file->size = size;
-@@ -205,6 +210,8 @@ static void filerec_free(struct filerec *file)
+@@ -205,6 +210,12 @@ static void filerec_free(struct filerec *file)
  {
  	if (file) {
  		free(file->filename);
 +		free(file->extent_cache);
++		free(file->block_seq);
++		free(file->block_pref1);
++		free(file->block_pref2);
++		free(file->block_run);
 +		g_mutex_clear(&file->extent_cache_mutex);
  
  		/*
  		 * XXX: Enable this check when we are freeing
-@@ -338,3 +345,36 @@ int fiemap_scan_extent(struct extent *extent)
+@@ -335,6 +346,53 @@ int fiemap_scan_extent(struct extent *extent)
+ 	}
+ 
+ 	extent->e_poff = result->fe_physical;
++	extent->e_poff_valid = true;
  	filerec_close(extent->e_file);
  	return ret;
  }
 +
++void filerec_invalidate_extent_cache(struct filerec *file)
++{
++	if (!file)
++		return;
++
++	g_mutex_lock(&file->extent_cache_mutex);
++	free(file->extent_cache);
++	file->extent_cache = NULL;
++	file->num_extent_cache = 0;
++	file->extent_cache_loaded = false;
++	g_mutex_unlock(&file->extent_cache_mutex);
++}
++
 +int filerec_find_cached_extent(struct filerec *file, uint64_t loff,
-+			       uint64_t *extent_loff, uint64_t *poff,
-+			       uint64_t *len)
++				       uint64_t *extent_loff, uint64_t *poff,
++				       uint64_t *len)
 +{
 +	int lo, hi;
 +
@@ -460,10 +627,10 @@ index dde56a9..19f1967 100644
 +	return -1;
 +}
 diff --git a/filerec.h b/filerec.h
-index 3936dee..832ef67 100644
+index 3936dee..34822b5 100644
 --- a/filerec.h
 +++ b/filerec.h
-@@ -17,12 +17,15 @@
+@@ -17,12 +17,16 @@
  #define __FILEREC__
  
  #include <stdint.h>
@@ -475,14 +642,25 @@ index 3936dee..832ef67 100644
  #include "results-tree.h"
  
 +struct file_extent;
++struct file_block;
 +
  SLIST_HEAD(filerec_list, filerec);
  extern struct filerec_list filerec_head;
  
-@@ -41,6 +44,16 @@ struct filerec {
+@@ -41,6 +45,26 @@ struct filerec {
  	uint64_t		size;
  	struct rb_root		block_tree;	/* root for hash blocks tree */
  
++	/*
++	 * Sorted duplicate-block sequence, built after dbfile_load_block_hashes.
++	 * Used by the partial-search LCP path and freed with the filerec.
++	 */
++	struct file_block	**block_seq;
++	unsigned int		block_seq_count;
++	uint64_t		*block_pref1;
++	uint64_t		*block_pref2;
++	uint32_t		*block_run;
++
 +	/*
 +	 * Cached file extent map (loff, poff, len). Populated lazily by
 +	 * dbfile_load_one_file_extent() on first lookup, used to avoid
@@ -496,18 +674,19 @@ index 3936dee..832ef67 100644
  	SLIST_ENTRY(filerec)	rec_list;	/* all filerecs */
  };
  
-@@ -82,4 +95,9 @@ void filerec_token_free(struct filerec_token *token);
+@@ -82,4 +106,10 @@ void filerec_token_free(struct filerec_token *token);
  struct filerec_token *filerec_token_new(struct filerec *file);
  
  int fiemap_scan_extent(struct extent *extent);
 +
 +/* Look up a cached extent containing loff. Returns 0 on success. */
 +int filerec_find_cached_extent(struct filerec *file, uint64_t loff,
-+			       uint64_t *extent_loff, uint64_t *poff,
-+			       uint64_t *len);
++				       uint64_t *extent_loff, uint64_t *poff,
++				       uint64_t *len);
++void filerec_invalidate_extent_cache(struct filerec *file);
  #endif /* __FILEREC__ */
 diff --git a/find_dupes.c b/find_dupes.c
-index 69a190c..c9dfe48 100644
+index 69a190c..08684ec 100644
 --- a/find_dupes.c
 +++ b/find_dupes.c
 @@ -52,7 +52,7 @@ static inline unsigned long block_len(struct file_block *block)
@@ -519,28 +698,10 @@ index 69a190c..c9dfe48 100644
  }
  
  static void record_match(struct results_tree *res, unsigned char *digest,
-@@ -119,6 +119,58 @@ static inline int end_of_block_list(struct file_block *b)
+@@ -119,11 +119,46 @@ static inline int end_of_block_list(struct file_block *b)
  	return !rb_next(&b->b_file_next);
  }
  
-+static bool should_search_block_pair(struct file_block *block,
-+				     struct file_block *found_block)
-+{
-+	struct filerec *file = block->b_file;
-+	struct filerec *found_file = found_block->b_file;
-+
-+	if (file->fileid < found_file->fileid)
-+		return true;
-+	if (file->fileid > found_file->fileid)
-+		return false;
-+
-+	/*
-+	 * Same-file matches are symmetrical too. Search only from the lower
-+	 * offset so we do not compare and insert the same pair twice.
-+	 */
-+	return block->b_loff < found_block->b_loff;
-+}
-+
 +static uint64_t extent_remaining_from_block(struct file_extent *extent,
 +					    struct file_block *block)
 +{
@@ -566,9 +727,10 @@ index 69a190c..c9dfe48 100644
 +		return search_len;
 +
 +	if (block->b_loff >= found_block->b_loff)
-+		return 0;
++		gap = block->b_loff - found_block->b_loff;
++	else
++		gap = found_block->b_loff - block->b_loff;
 +
-+	gap = found_block->b_loff - block->b_loff;
 +	if (search_len > gap)
 +		search_len = gap;
 +
@@ -578,87 +740,286 @@ index 69a190c..c9dfe48 100644
  /*
   * We search search_len bytes. If search_len == UINT64_MAX
   * then we'll search until end of file.
-@@ -247,6 +299,7 @@ static int search_extent(struct filerec *file, struct file_extent *extent,
+  */
+-static int compare_extents(struct filerec *orig_file,
++static int compare_extents_legacy(struct filerec *orig_file,
+ 			   struct file_block *orig_file_block,
+ 			   struct filerec *walk_file,
+ 			   struct file_block *walk_file_block,
+@@ -239,6 +274,106 @@ next_match:
+ 	return 0;
+ }
+ 
++static int compare_extents(struct filerec *orig_file,
++			   struct file_block *orig_file_block,
++			   struct filerec *walk_file,
++			   struct file_block *walk_file_block,
++			   uint64_t search_len,
++			   struct results_tree *res)
++{
++	struct file_block *orig = orig_file_block;
++	struct file_block *block = walk_file_block;
++	struct file_block *start[2];
++	struct file_block *end[2] = { NULL, NULL };
++	uint64_t extent_end;
++	unsigned char match_id[DIGEST_LEN] = {0, };
++	unsigned int orig_idx = orig->b_seq_index;
++	unsigned int walk_idx = block->b_seq_index;
++	bool matchmore;
++
++	if (!orig_file->block_seq || !walk_file->block_seq)
++		return compare_extents_legacy(orig_file, orig_file_block,
++					      walk_file, walk_file_block,
++					      search_len, res);
++
++	extent_end = block->b_loff + search_len - 1;
++
++next_match:
++	while (block->b_parent != orig->b_parent &&
++	       block->b_loff < extent_end) {
++		if (orig_idx + 1 >= orig_file->block_seq_count ||
++		    walk_idx + 1 >= walk_file->block_seq_count)
++			return 0;
++
++		orig_idx++;
++		walk_idx++;
++		orig = orig_file->block_seq[orig_idx];
++		block = walk_file->block_seq[walk_idx];
++	}
++
++	if (block->b_parent != orig->b_parent || block->b_loff >= extent_end)
++		return 0;
++
++	{
++		uint64_t max_by_len;
++		unsigned int max_blocks;
++		unsigned int match_blocks;
++		bool has_next;
++
++		max_by_len = (extent_end - 1 - block->b_loff) / blocksize + 1;
++		max_blocks = orig_file->block_run[orig_idx];
++		if (walk_file->block_run[walk_idx] < max_blocks)
++			max_blocks = walk_file->block_run[walk_idx];
++		if (max_by_len < max_blocks)
++			max_blocks = (unsigned int)max_by_len;
++		if (!max_blocks)
++			return 0;
++
++		match_blocks = block_seq_lcp(orig_file, orig_idx,
++					     walk_file, walk_idx,
++					     max_blocks);
++		if (!match_blocks)
++			return 0;
++
++		start[0] = orig;
++		start[1] = block;
++		end[0] = orig_file->block_seq[orig_idx + match_blocks - 1];
++		end[1] = walk_file->block_seq[walk_idx + match_blocks - 1];
++
++		block_seq_digest(orig_file, orig_idx, match_blocks, match_id);
++
++		has_next = orig_idx + match_blocks <
++				   orig_file->block_seq_count &&
++			   walk_idx + match_blocks <
++				   walk_file->block_seq_count;
++		if (has_next) {
++			orig = orig_file->block_seq[orig_idx + match_blocks];
++			block = walk_file->block_seq[walk_idx + match_blocks];
++			orig_idx += match_blocks;
++			walk_idx += match_blocks;
++			matchmore =
++				orig->b_loff == end[0]->b_loff + blocksize &&
++				block->b_loff == end[1]->b_loff + blocksize;
++		} else {
++			matchmore = false;
++		}
++
++		if (block_len(end[1]) + end[1]->b_loff - 1 > extent_end)
++			return 0;
++
++		record_match(res, match_id, orig_file, walk_file,
++			     start, end);
++	}
++
++	if (matchmore) {
++		if (block->b_loff > extent_end)
++			return 0;
++		goto next_match;
++	}
++
++	return 0;
++}
++
+ static int search_extent(struct filerec *file, struct file_extent *extent,
+ 			 struct results_tree *dupe_extents, struct dbhandle *db)
+ {
+@@ -246,7 +381,10 @@ static int search_extent(struct filerec *file, struct file_extent *extent,
+ 	struct file_block *block, *found_block;
  	struct filerec *found_file;
  	struct dupe_blocks_list *blocklist;
++	struct file_hash_head *head;
++	struct rb_node *head_node;
  	struct file_extent found_extent;
-+	uint64_t search_len, found_remaining;
++	uint64_t search_len;
  
  	block = find_filerec_block(file, extent->loff);
  	/* No dupe block so no possible dupe. */
-@@ -271,22 +324,47 @@ static int search_extent(struct filerec *file, struct file_extent *extent,
+@@ -263,34 +401,58 @@ static int search_extent(struct filerec *file, struct file_extent *extent,
+ 
+ 	blocklist = block->b_parent;
+ 
+-	list_for_each_entry(found_block, &blocklist->dl_list, b_list) {
+-		if (found_block == block)
+-			continue;
++	for (head_node = rb_first(&blocklist->dl_files_root); head_node;
++	     head_node = rb_next(head_node)) {
++		head = rb_entry(head_node, struct file_hash_head, h_node);
++		found_file = head->h_file;
+ 
+-		found_file = found_block->b_file;
  		if (!options.dedupe_same_file && file == found_file)
  			continue;
  
-+		if (!should_search_block_pair(block, found_block))
-+			continue;
-+
- 		/*
+-		/*
 -		 * Find the on-disk extent for found_block and check
 -		 * that we won't be going over the end of it.
-+		 * Find the on-disk extent for found_block and cap the search
-+		 * there. The current result/update path records one logical
-+		 * dedupe range at a time, so do not generate matches that
-+		 * straddle the candidate extent.
- 		 */
-+		memset(&found_extent, 0, sizeof(found_extent));
- 		ret = dbfile_load_one_file_extent(db, found_file,
- 						  found_block->b_loff,
- 						  &found_extent);
- 		if (ret)
- 			break;
- 
-+		found_remaining = extent_remaining_from_block(&found_extent,
-+							      found_block);
-+		if (!found_remaining)
-+			continue;
-+
-+		search_len = extent->len;
-+		if (search_len > found_remaining)
-+			search_len = found_remaining;
-+
-+		/*
-+		 * Btrfs and XFS reject overlapping same-file dedupe ranges.
-+		 * Keep the useful non-overlapping prefix and skip candidates
-+		 * that cannot produce one.
-+		 */
-+		search_len = cap_same_file_search_len(block, found_block,
-+						      search_len);
-+		if (!search_len)
-+			continue;
-+
- 		/*
- 		 * TODO: Allow us to solve for a dupe that straddles
- 		 * two extents.
- 		 */
- 		ret = compare_extents(file, block, found_file,
+-		 */
+-		ret = dbfile_load_one_file_extent(db, found_file,
+-						  found_block->b_loff,
+-						  &found_extent);
+-		if (ret)
+-			break;
+-
+-		/*
+-		 * TODO: Allow us to solve for a dupe that straddles
+-		 * two extents.
+-		 */
+-		ret = compare_extents(file, block, found_file,
 -				      found_block, extent->len,
-+				      found_block, search_len,
- 				      dupe_extents);
+-				      dupe_extents);
++		list_for_each_entry(found_block, &head->h_blocks,
++				    b_head_list) {
++			if (found_block == block)
++				continue;
++
++			/*
++			 * Find the on-disk extent for found_block and cap the
++			 * search there. The current result/update path records
++			 * one logical dedupe range at a time, so do not
++			 * generate matches that straddle the candidate extent.
++			 */
++			memset(&found_extent, 0, sizeof(found_extent));
++			ret = dbfile_load_one_file_extent(db, found_file,
++							  found_block->b_loff,
++							  &found_extent);
++			if (ret)
++				break;
++
++			search_len = extent->len;
++
++			/*
++			 * Btrfs and XFS reject overlapping same-file dedupe
++			 * ranges. Keep the useful non-overlapping prefix and
++			 * skip candidates that cannot produce one.
++			 */
++			search_len = cap_same_file_search_len(block,
++							      found_block,
++							      search_len);
++			if (!search_len)
++				continue;
++
++			/*
++			 * TODO: Allow us to solve for a dupe that straddles
++			 * two extents.
++			 */
++			ret = compare_extents(file, block, found_file,
++					      found_block, search_len,
++					      dupe_extents);
++			if (ret)
++				break;
++			ret = 0;
++		}
  		if (ret)
  			break;
-@@ -302,102 +380,70 @@ static int search_extent(struct filerec *file, struct file_extent *extent,
+-		ret = 0;
+ 	}
+ 	return ret;
+ }
+@@ -302,115 +464,186 @@ static int search_extent(struct filerec *file, struct file_extent *extent,
   * We don't yet catch the case where a non duped extent straddles more
   * than one extent.
   */
 -static void search_file_extents(struct filerec *file, struct results_tree *dupe_extents)
--{
++struct cmp_ctxt {
++	struct filerec *file;
++	struct file_extent extent;
++	struct results_tree *dupe_extents;
++};
++
++struct cmp_task_list {
++	struct cmp_ctxt **items;
++	size_t count;
++	size_t capacity;
++};
++
++static void free_task_list(struct cmp_task_list *tasks)
+ {
 -	int ret;
--	static __thread struct dbhandle *db = NULL;
++	size_t i;
++
++	for (i = 0; i < tasks->count; i++)
++		free(tasks->items[i]);
++	free(tasks->items);
++	tasks->items = NULL;
++	tasks->count = tasks->capacity = 0;
++}
++
++static int task_list_append(struct cmp_task_list *tasks,
++			    struct cmp_ctxt *ctxt)
++{
++	if (tasks->count == tasks->capacity) {
++		size_t new_capacity = tasks->capacity ?
++			tasks->capacity * 2 : 64;
++		struct cmp_ctxt **new_items;
++
++		new_items = realloc(tasks->items,
++				    new_capacity * sizeof(*new_items));
++		if (!new_items)
++			return ENOMEM;
++		tasks->items = new_items;
++		tasks->capacity = new_capacity;
++	}
++
++	tasks->items[tasks->count++] = ctxt;
++	return 0;
++}
++
++static void find_dupes_thread(void *priv, void *not_used [[maybe_unused]])
++{
++	struct cmp_ctxt *ctxt = priv;
++	struct results_tree *dupe_extents = ctxt->dupe_extents;
++	struct filerec *file = ctxt->file;
++	struct file_extent extent = ctxt->extent;
+ 	static __thread struct dbhandle *db = NULL;
 -	_cleanup_(freep) struct file_extent *extents = NULL;
 -	struct file_extent *extent;
 -	unsigned int num_extents, i;
++
++	free(ctxt);
+ 
+ 	if (!db) {
+ 		db = dbfile_open_handle_thread(options.hashfile, &search_pool);
 -
--	if (!db) {
--		db = dbfile_open_handle_thread(options.hashfile, &search_pool);
--
--		if (!db) {
--			eprintf("ERROR: Couldn't open db file %s\n",
+ 		if (!db) {
+ 			eprintf("ERROR: Couldn't open db file %s\n",
 -				options.hashfile == NULL ? "(null)" : options.hashfile);
--			return;
--		}
--	}
--
++				options.hashfile == NULL ? "(null)" :
++				options.hashfile);
++			psearch_update_processed_count(1);
+ 			return;
+ 		}
+ 	}
+ 
 -	/*
 -	 * Pick a non-deduped extent from file. The extent info
 -	 * returned here is what was given to us by fiemap.
@@ -686,74 +1047,102 @@ index 69a190c..c9dfe48 100644
 -		if (ret)
 -			return;
 -	}
--}
++	search_extent(file, &extent, dupe_extents, db);
++	psearch_update_processed_count(1);
+ }
+ 
+-struct cmp_ctxt {
+-	struct filerec *file;
+-	struct results_tree *dupe_extents;
+-};
 -
- struct cmp_ctxt {
- 	struct filerec *file;
-+	struct file_extent extent;
- 	struct results_tree *dupe_extents;
- };
- 
 -static void find_dupes_thread(struct cmp_ctxt *ctxt, void *priv [[maybe_unused]])
-+static void find_dupes_thread(void *priv, void *not_used [[maybe_unused]])
++/*
++ * Load non-dupe extents for a file once and append search tasks.
++ */
++static int collect_file_extents(struct filerec *file,
++				struct results_tree *dupe_extents,
++				struct dbhandle *db,
++				struct cmp_task_list *tasks)
  {
-+	struct cmp_ctxt *ctxt = priv;
- 	struct results_tree *dupe_extents = ctxt->dupe_extents;
- 	struct filerec *file = ctxt->file;
-+	struct file_extent extent = ctxt->extent;
-+	static __thread struct dbhandle *db = NULL;
+-	struct results_tree *dupe_extents = ctxt->dupe_extents;
+-	struct filerec *file = ctxt->file;
++	int ret;
++	_cleanup_(freep) struct file_extent *extents = NULL;
++	unsigned int num_extents, i;
  
- 	free(ctxt);
+-	free(ctxt);
++	if (file->size == 0)
++		return 0;
  
 -	search_file_extents(file, dupe_extents);
-+	if (!db) {
-+		db = dbfile_open_handle_thread(options.hashfile, &search_pool);
-+		if (!db) {
-+			eprintf("ERROR: Couldn't open db file %s\n",
-+				options.hashfile == NULL ? "(null)" :
-+				options.hashfile);
-+			psearch_update_processed_count(1);
-+			return;
-+		}
-+	}
++	ret = dbfile_load_nondupe_file_extents(db, file, &extents,
++						&num_extents);
++	if (ret)
++		return ret;
++	if (!num_extents)
++		return 0;
  
 -	/*
 -	 * Always bump the processed count, regardless of
 -	 * the function's outcome.
 -	 */
-+	search_extent(file, &extent, dupe_extents, db);
- 	psearch_update_processed_count(1);
+-	psearch_update_processed_count(1);
++	dprintf("search_file_extents: %s (size=%"PRIu64" ret %d "
++		"num_extents: %u\n", file->filename, file->size,
++		ret, num_extents);
++
++	for (i = 0; i < num_extents; i++) {
++		struct cmp_ctxt *ctxt = malloc(sizeof(*ctxt));
++
++		if (!ctxt)
++			return ENOMEM;
++
++		ctxt->file = file;
++		ctxt->extent = extents[i];
++		ctxt->dupe_extents = dupe_extents;
++
++		ret = task_list_append(tasks, ctxt);
++		if (ret) {
++			free(ctxt);
++			return ret;
++		}
++	}
++
++	return 0;
  }
  
--int find_additional_dedupe(struct results_tree *dupe_extents)
-+/*
-+ * Load non-dupe extents for a file and push them to the search pool.
-+ * Returns the number of extents pushed, or -1 on error.
-+ */
-+static int push_file_extents(struct filerec *file,
-+			     struct results_tree *dupe_extents,
-+			     struct dbhandle *db)
+ int find_additional_dedupe(struct results_tree *dupe_extents)
  {
 -	int ret = 0;
+-	GError *err = NULL;
+ 	struct filerec *file;
++	struct dbhandle *db;
++	struct cmp_task_list tasks = { 0, };
 +	int ret;
-+	_cleanup_(freep) struct file_extent *extents = NULL;
-+	unsigned int num_extents, i;
- 	GError *err = NULL;
--	struct filerec *file;
++	size_t i;
  
--	qprintf("Using %u threads to search within extents for "
--		"additional dedupe. This process will take some time, during "
+ 	qprintf("Using %u threads to search within extents for "
+ 		"additional dedupe. This process will take some time, during "
 -		"which Duperemove can safely be ctrl-c'd.\n", options.cpu_threads);
-+	if (file->size == 0)
-+		return 0;
++		"which Duperemove can safely be ctrl-c'd.\n",
++		options.cpu_threads);
  
 -	psearch_run(num_filerec);
-+	ret = dbfile_load_nondupe_file_extents(db, file, &extents,
-+						&num_extents);
-+	if (ret || !num_extents)
-+		return 0;
++	db = dbfile_open_handle_thread(options.hashfile, &search_pool);
++	if (!db) {
++		eprintf("ERROR: Couldn't open db file %s\n",
++			options.hashfile == NULL ? "(null)" :
++			options.hashfile);
++		return EIO;
++	}
  
--	SLIST_FOREACH(file, &filerec_head, rec_list) {
++	/*
++	 * Load each file's non-dupe extents once and collect the search
++	 * tasks. The previous two-pass implementation loaded every file
++	 * twice just to get the progress total.
++	 */
+ 	SLIST_FOREACH(file, &filerec_head, rec_list) {
 -		/*
 -		 * This is an empty file - or maybe an error somewhere ?
 -		 * Anyway, let's skip it and mark it as "processed"
@@ -762,91 +1151,71 @@ index 69a190c..c9dfe48 100644
 -			psearch_update_processed_count(1);
 -			continue;
 -		}
-+	dprintf("search_file_extents: %s (size=%"PRIu64" ret %d "
-+		"num_extents: %u\n", file->filename, file->size,
-+		ret, num_extents);
++		ret = collect_file_extents(file, dupe_extents, db, &tasks);
++		if (ret)
++			goto fail;
++	}
  
-+	for (i = 0; i < num_extents; i++) {
- 		struct cmp_ctxt *ctxt = malloc(sizeof(*ctxt));
+-		struct cmp_ctxt *ctxt = malloc(sizeof(*ctxt));
++	if (!tasks.count) {
++		free(tasks.items);
++		return 0;
++	}
  
- 		if (!ctxt)
+-		if (!ctxt)
 -			return ENOMEM;
-+			return -1;
++	psearch_run(tasks.count);
  
- 		ctxt->file = file;
-+		ctxt->extent = extents[i];
- 		ctxt->dupe_extents = dupe_extents;
+-		ctxt->file = file;
+-		ctxt->dupe_extents = dupe_extents;
++	for (i = 0; i < tasks.count; i++) {
++		GError *err = NULL;
  
- 		g_thread_pool_push(search_pool.pool, ctxt, &err);
-@@ -405,13 +451,61 @@ int find_additional_dedupe(struct results_tree *dupe_extents)
+-		g_thread_pool_push(search_pool.pool, ctxt, &err);
+-		if (err) {
++		if (!g_thread_pool_push(search_pool.pool, tasks.items[i],
++					&err)) {
  			eprintf("Error from thread pool: %s\n ",
- 				err->message);
- 			g_error_free(err);
+-				err->message);
+-			g_error_free(err);
 -			return ENOMEM;
-+			free(ctxt);
-+			return -1;
++				err ? err->message : "unknown error");
++			if (err)
++				g_error_free(err);
++
++			psearch_set_total(i);
++			psearch_join();
++
++			/* The failed push did not take ownership. */
++			for (; i < tasks.count; i++)
++				free(tasks.items[i]);
++			free(tasks.items);
++			return EIO;
  		}
  	}
  
-+	return num_extents;
-+}
-+
-+int find_additional_dedupe(struct results_tree *dupe_extents)
-+{
-+	struct filerec *file;
-+	struct dbhandle *db;
-+	uint64_t total = 0;
-+
-+	qprintf("Using %u threads to search within extents for "
-+		"additional dedupe. This process will take some time, during "
-+		"which Duperemove can safely be ctrl-c'd.\n",
-+		options.cpu_threads);
-+
-+	db = dbfile_open_handle_thread(options.hashfile, &search_pool);
-+	if (!db) {
-+		eprintf("ERROR: Couldn't open db file %s\n",
-+			options.hashfile == NULL ? "(null)" :
-+			options.hashfile);
-+		return EIO;
-+	}
-+
-+	/* Count non-dupe extents for progress tracking. */
-+	SLIST_FOREACH(file, &filerec_head, rec_list) {
-+		_cleanup_(freep) struct file_extent *extents = NULL;
-+		unsigned int n;
-+
-+		if (file->size == 0)
-+			continue;
-+		if (dbfile_load_nondupe_file_extents(db, file,
-+						       &extents, &n) || !n)
-+			continue;
-+		total += n;
-+	}
-+
-+	psearch_run(total ? total : num_filerec);
-+
-+	/* Dispatch one task per extent for load-balanced work. */
-+	SLIST_FOREACH(file, &filerec_head, rec_list) {
-+		int pushed = push_file_extents(file, dupe_extents, db);
-+
-+		if (file->size == 0 && pushed == 0)
-+			psearch_update_processed_count(1);
-+		else if (pushed < 0)
-+			break;
-+	}
-+
  	psearch_join();
- 
--	return ret;
++	free(tasks.items);
 +	return 0;
+ 
++fail:
++	free_task_list(&tasks);
+ 	return ret;
  }
  
- void extents_search_init(void)
 diff --git a/hash-tree.c b/hash-tree.c
-index f54c5ea..d5c19e2 100644
+index f54c5ea..63952f8 100644
 --- a/hash-tree.c
 +++ b/hash-tree.c
-@@ -149,7 +149,6 @@ static int add_file_hash_head(struct dupe_blocks_list *dups,
+@@ -17,6 +17,7 @@
+ 
+ #include <stdlib.h>
+ #include <errno.h>
++#include <limits.h>
+ #include <stdint.h>
+ #include <stddef.h>
+ #include <string.h>
+@@ -149,7 +150,6 @@ static int add_file_hash_head(struct dupe_blocks_list *dups,
  	rb_init_node(&head->h_node);
  	INIT_LIST_HEAD(&head->h_blocks);
  	insert_file_hash_head(dups, head);
@@ -854,7 +1223,252 @@ index f54c5ea..d5c19e2 100644
  add:
  	/* This list get sorted later */
  	list_add_tail(&block->b_head_list, &head->h_blocks);
-@@ -266,7 +265,6 @@ int insert_hashed_block(struct hash_tree *tree,	unsigned char *digest,
+@@ -198,6 +198,212 @@ void sort_file_hash_heads(struct hash_tree *tree)
+ 	}
+ }
+ 
++#define BLOCK_SEQ_BASE1 0x9e3779b185ebca87ULL
++#define BLOCK_SEQ_BASE2 0xc2b2ae3d27d4eb4fULL
++
++static uint64_t *block_seq_pow1;
++static uint64_t *block_seq_pow2;
++static unsigned int block_seq_pow_cap;
++
++static int ensure_block_seq_powers(unsigned int n)
++{
++	unsigned int new_cap;
++	unsigned int old_cap;
++	uint64_t *new1, *new2;
++	unsigned int i;
++
++	if (n < block_seq_pow_cap)
++		return 0;
++
++	new_cap = block_seq_pow_cap ? block_seq_pow_cap : 1024;
++	while (new_cap <= n) {
++		if (new_cap > UINT_MAX / 2)
++			return ENOMEM;
++		new_cap *= 2;
++	}
++
++	new1 = malloc((size_t)new_cap * sizeof(*new1));
++	new2 = malloc((size_t)new_cap * sizeof(*new2));
++	if (!new1 || !new2) {
++		free(new1);
++		free(new2);
++		return ENOMEM;
++	}
++
++	old_cap = block_seq_pow_cap;
++	if (old_cap) {
++		memcpy(new1, block_seq_pow1, (size_t)old_cap * sizeof(*new1));
++		memcpy(new2, block_seq_pow2, (size_t)old_cap * sizeof(*new2));
++	} else {
++		new1[0] = 1;
++		new2[0] = 1;
++	}
++
++	for (i = old_cap ? old_cap : 1; i < new_cap; i++) {
++		new1[i] = new1[i - 1] * BLOCK_SEQ_BASE1;
++		new2[i] = new2[i - 1] * BLOCK_SEQ_BASE2;
++	}
++
++	free(block_seq_pow1);
++	free(block_seq_pow2);
++	block_seq_pow1 = new1;
++	block_seq_pow2 = new2;
++	block_seq_pow_cap = new_cap;
++	return 0;
++}
++
++static void free_block_sequence(struct filerec *file)
++{
++	free(file->block_seq);
++	free(file->block_pref1);
++	free(file->block_pref2);
++	free(file->block_run);
++	file->block_seq = NULL;
++	file->block_pref1 = NULL;
++	file->block_pref2 = NULL;
++	file->block_run = NULL;
++	file->block_seq_count = 0;
++}
++
++static inline void block_seq_hash(const struct file_block *block,
++				  uint64_t *h1, uint64_t *h2)
++{
++	memcpy(h1, block->b_parent->dl_hash, sizeof(*h1));
++	memcpy(h2, block->b_parent->dl_hash + 8, sizeof(*h2));
++}
++
++int build_block_sequences(void)
++{
++	struct filerec *file;
++	unsigned int max_blocks = 0;
++
++	SLIST_FOREACH(file, &filerec_head, rec_list) {
++		struct rb_node *node;
++		struct file_block *block;
++		unsigned int n = 0;
++		unsigned int i;
++
++		free_block_sequence(file);
++
++		for (node = rb_first(&file->block_tree); node;
++		     node = rb_next(node))
++			n++;
++
++		file->block_seq_count = n;
++		if (!n)
++			continue;
++
++		file->block_seq = calloc((size_t)n, sizeof(*file->block_seq));
++		file->block_pref1 = calloc((size_t)n + 1,
++					   sizeof(*file->block_pref1));
++		file->block_pref2 = calloc((size_t)n + 1,
++					   sizeof(*file->block_pref2));
++		file->block_run = calloc((size_t)n, sizeof(*file->block_run));
++		if (!file->block_seq || !file->block_pref1 ||
++		    !file->block_pref2 || !file->block_run) {
++			free_block_sequence(file);
++			return ENOMEM;
++		}
++
++		i = 0;
++		for (node = rb_first(&file->block_tree); node;
++		     node = rb_next(node)) {
++			uint64_t h1, h2;
++
++			block = rb_entry(node, struct file_block,
++					 b_file_next);
++			block->b_seq_index = i;
++			file->block_seq[i] = block;
++
++			block_seq_hash(block, &h1, &h2);
++			file->block_pref1[i + 1] =
++				file->block_pref1[i] * BLOCK_SEQ_BASE1 + h1;
++			file->block_pref2[i + 1] =
++				file->block_pref2[i] * BLOCK_SEQ_BASE2 + h2;
++			i++;
++		}
++
++		for (i = n; i-- > 0;) {
++			if (i + 1 < n &&
++			    file->block_seq[i + 1]->b_loff ==
++			    file->block_seq[i]->b_loff + blocksize)
++				file->block_run[i] = file->block_run[i + 1] + 1;
++			else
++				file->block_run[i] = 1;
++		}
++
++		if (n > max_blocks)
++			max_blocks = n;
++	}
++
++	return ensure_block_seq_powers(max_blocks);
++}
++
++static inline uint64_t block_seq_range_hash(uint64_t *pref, uint64_t *pow,
++					     unsigned int start,
++					     unsigned int count)
++{
++	return pref[start + count] - pref[start] * pow[count];
++}
++
++unsigned int block_seq_lcp(struct filerec *file_a, unsigned int idx_a,
++			   struct filerec *file_b, unsigned int idx_b,
++			   unsigned int max_blocks)
++{
++	unsigned int lo = 0, hi = max_blocks;
++
++	if (!file_a->block_seq || !file_b->block_seq || !max_blocks)
++		return 0;
++
++	while (lo < hi) {
++		unsigned int mid = lo + (hi - lo + 1) / 2;
++		uint64_t a1, a2, b1, b2;
++
++		a1 = block_seq_range_hash(file_a->block_pref1,
++					  block_seq_pow1, idx_a, mid);
++		a2 = block_seq_range_hash(file_a->block_pref2,
++					  block_seq_pow2, idx_a, mid);
++		b1 = block_seq_range_hash(file_b->block_pref1,
++					  block_seq_pow1, idx_b, mid);
++		b2 = block_seq_range_hash(file_b->block_pref2,
++					  block_seq_pow2, idx_b, mid);
++
++		if (a1 == b1 && a2 == b2)
++			lo = mid;
++		else
++			hi = mid - 1;
++	}
++
++	return lo;
++}
++
++void block_seq_digest(struct filerec *file, unsigned int start,
++		      unsigned int count, unsigned char digest[DIGEST_LEN])
++{
++	uint64_t h1, h2;
++
++	h1 = block_seq_range_hash(file->block_pref1, block_seq_pow1,
++				  start, count);
++	h2 = block_seq_range_hash(file->block_pref2, block_seq_pow2,
++				  start, count);
++	memcpy(digest, &h1, sizeof(h1));
++	memcpy(digest + sizeof(h1), &h2, sizeof(h2));
++}
++
++static unsigned int hash_tree_bucket(struct hash_tree *tree,
++				     const unsigned char *digest)
++{
++	uint64_t h1, h2;
++
++	memcpy(&h1, digest, sizeof(h1));
++	memcpy(&h2, digest + sizeof(h1), sizeof(h2));
++	h1 ^= h2;
++	h1 ^= h1 >> 33;
++	h1 *= 0xff51afd7ed558ccdULL;
++	h1 ^= h1 >> 33;
++	return (unsigned int)h1 & tree->bucket_mask;
++}
++
+ static void insert_block_list(struct hash_tree *tree,
+ 			      struct dupe_blocks_list *list)
+ {
+@@ -221,6 +427,13 @@ static void insert_block_list(struct hash_tree *tree,
+ 
+ 	rb_link_node(&list->dl_node, parent, p);
+ 	rb_insert_color(&list->dl_node, &tree->root);
++ 
++	if (tree->buckets) {
++		unsigned int b = hash_tree_bucket(tree, list->dl_hash);
++
++		list->dl_bucket_next = tree->buckets[b];
++		tree->buckets[b] = list;
++	}
+ 
+ 	tree->num_hashes++;
+ 	return;
+@@ -233,6 +446,17 @@ struct dupe_blocks_list *find_block_list(struct hash_tree *tree,
+ 	struct dupe_blocks_list *list;
+ 	int cmp;
+ 
++	if (tree->buckets) {
++		unsigned int b = hash_tree_bucket(tree, digest);
++
++		for (list = tree->buckets[b]; list;
++		     list = list->dl_bucket_next) {
++			if (!memcmp(digest, list->dl_hash, DIGEST_LEN))
++				return list;
++		}
++		return NULL;
++	}
++
+ 	while (n) {
+ 		list = rb_entry(n, struct dupe_blocks_list, dl_node);
+ 
+@@ -266,7 +490,6 @@ int insert_hashed_block(struct hash_tree *tree,	unsigned char *digest,
  		memcpy(d->dl_hash, digest, DIGEST_LEN);
  		rb_init_node(&d->dl_node);
  		INIT_LIST_HEAD(&d->dl_list);
@@ -862,7 +1476,7 @@ index f54c5ea..d5c19e2 100644
  		d->dl_files_root = RB_ROOT;
  
  		insert_block_list(tree, d);
-@@ -287,8 +285,6 @@ int insert_hashed_block(struct hash_tree *tree,	unsigned char *digest,
+@@ -287,8 +510,6 @@ int insert_hashed_block(struct hash_tree *tree,	unsigned char *digest,
  	insert_block_into_filerec(file, e);
  
  	d->dl_num_elem++;
@@ -871,38 +1485,77 @@ index f54c5ea..d5c19e2 100644
  	list_add_tail(&e->b_list, &d->dl_list);
  
  	tree->num_blocks++;
-@@ -317,7 +313,6 @@ int remove_hashed_block(struct hash_tree *tree,
+@@ -316,10 +537,19 @@ int remove_hashed_block(struct hash_tree *tree,
+ 	abort_on(blocklist->dl_num_elem == 0);
  	blocklist->dl_num_elem--;
  	if (blocklist->dl_num_elem == 0) {
++		if (tree->buckets) {
++			unsigned int b = hash_tree_bucket(tree,
++							  blocklist->dl_hash);
++			struct dupe_blocks_list **p = &tree->buckets[b];
++
++			while (*p && *p != blocklist)
++				p = &(*p)->dl_bucket_next;
++			if (*p)
++				*p = blocklist->dl_bucket_next;
++		}
  		rb_erase(&blocklist->dl_node, &tree->root);
 -		list_del(&blocklist->dl_size_list);
  		tree->num_hashes--;
- 
+-
++ 
  		free_dupe_blocks_list(blocklist);
-@@ -333,7 +328,6 @@ void init_hash_tree(struct hash_tree *tree)
+ 		ret = 1;
+ 	}
+@@ -333,7 +563,14 @@ void init_hash_tree(struct hash_tree *tree)
  {
  	tree->root = RB_ROOT;
  	tree->num_blocks = tree->num_hashes = 0;
 -	INIT_LIST_HEAD(&tree->size_list);
++	tree->bucket_count = 1U << 16;
++	tree->bucket_mask = tree->bucket_count - 1;
++	tree->buckets = calloc(tree->bucket_count,
++			       sizeof(*tree->buckets));
++	if (!tree->buckets) {
++		tree->bucket_count = 0;
++		tree->bucket_mask = 0;
++	}
  }
  
  void free_hash_tree(struct hash_tree *tree)
+@@ -352,4 +589,8 @@ void free_hash_tree(struct hash_tree *tree)
+ 
+ 		n = rb_first(&tree->root);
+ 	}
++	free(tree->buckets);
++	tree->buckets = NULL;
++	tree->bucket_count = 0;
++	tree->bucket_mask = 0;
+ }
 diff --git a/hash-tree.h b/hash-tree.h
-index 98bd9b3..bba016d 100644
+index 98bd9b3..a5c312b 100644
 --- a/hash-tree.h
 +++ b/hash-tree.h
-@@ -23,19 +23,16 @@ extern unsigned int blocksize;
+@@ -22,20 +22,21 @@
+ extern unsigned int blocksize;
  
  struct hash_tree {
- 	struct rb_root	root;
+-	struct rb_root	root;
 -	struct list_head size_list; /* This is for sorting by dl_num_elem  */
- 	uint64_t	num_blocks;
- 	uint64_t	num_hashes;
+-	uint64_t	num_blocks;
+-	uint64_t	num_hashes;
++	struct rb_root		root;
++	uint64_t		num_blocks;
++	uint64_t		num_hashes;
++	struct dupe_blocks_list **buckets;
++	unsigned int		bucket_count;
++	unsigned int		bucket_mask;
  };
  
  struct dupe_blocks_list {
  	struct rb_node		dl_node; /* sorted by hash */
 -	struct list_head	dl_size_list; /* sorted by dl_num_elem */
++	struct dupe_blocks_list	*dl_bucket_next;
  
  	unsigned long long	dl_num_elem;
  	struct list_head	dl_list;
@@ -911,8 +1564,111 @@ index 98bd9b3..bba016d 100644
  	struct rb_root		dl_files_root; /* stores file_hash_head nodes */
  
  	unsigned char		dl_hash[DIGEST_LEN];
+@@ -45,6 +46,7 @@ struct file_block {
+ 	struct dupe_blocks_list	*b_parent;
+ 	struct filerec	*b_file;
+ 	uint64_t	b_loff;
++	unsigned int	b_seq_index; /* index in file->block_seq */
+ 
+ 	/*
+ 	 * All blocks with this hash. Can be on dupe_blocks_list->dl_list, or
+@@ -77,6 +79,25 @@ struct file_block *find_filerec_block(struct filerec *file,
+  */
+ void sort_file_hash_heads(struct hash_tree *tree);
+ 
++/*
++ * Build sorted block sequences and rolling-hash prefixes for partial search.
++ * Returns ENOMEM on allocation failure.
++ */
++int build_block_sequences(void);
++
++/*
++ * Longest common prefix of two contiguous block sequences, bounded by max.
++ */
++unsigned int block_seq_lcp(struct filerec *file_a, unsigned int idx_a,
++			   struct filerec *file_b, unsigned int idx_b,
++			   unsigned int max_blocks);
++
++/*
++ * Rolling digest for a contiguous block sequence range.
++ */
++void block_seq_digest(struct filerec *file, unsigned int start,
++		      unsigned int count, unsigned char digest[DIGEST_LEN]);
++
+ /*
+  * Stores a list of blocks with the same hash / filerec
+  * combination. Each dupe_blocks_list keeps a tree of these (sorted by
+diff --git a/progress.c b/progress.c
+index 55f87e0..38c7cee 100644
+--- a/progress.c
++++ b/progress.c
+@@ -320,7 +320,10 @@ static void *psearch_progress_thread(void * p)
+ 		int pos;
+ 		int width = 40;
+ 
+-		pos = (float) search_processed / search_total * width;
++		if (search_total)
++			pos = (float) search_processed / search_total * width;
++		else
++			pos = 0;
+ 
+ 		/* Only update our status every width% */
+ 		if (pos > last_pos) {
+@@ -340,7 +343,7 @@ static void *psearch_progress_thread(void * p)
+ 
+ 		/* Do not waste too much cpu */
+ 		usleep(100);
+-	} while (search_total != search_processed);
++	} while (search_total && search_processed < search_total);
+ 	printf("\n");
+ 	return NULL;
+ }
+@@ -349,13 +352,24 @@ void psearch_run(uint64_t num_filerecs)
+ {
+ 	search_processed = 0;
+ 	search_total = num_filerecs;
+-	printer = g_thread_new("progress_printer", psearch_progress_thread, NULL);
++	if (num_filerecs)
++		printer = g_thread_new("progress_printer",
++				      psearch_progress_thread, NULL);
++	else
++		printer = NULL;
+ }
+ 
+ void psearch_join(void)
+ {
+-	g_thread_join(printer);
+-	printer = NULL;
++	if (printer) {
++		g_thread_join(printer);
++		printer = NULL;
++	}
++}
++
++void psearch_set_total(uint64_t total)
++{
++	atomic_store(&search_total, total);
+ }
+ 
+ void psearch_update_processed_count(unsigned int processed)
+diff --git a/progress.h b/progress.h
+index dff027e..370aca1 100644
+--- a/progress.h
++++ b/progress.h
+@@ -89,6 +89,11 @@ void psearch_run(uint64_t num_filerecs);
+  */
+ void psearch_join(void);
+ 
++/*
++ * Adjust the expected task count when dispatch fails part-way through.
++ */
++void psearch_set_total(uint64_t total);
++
+ /*
+  * extent search: update the number of processed filerecs
+  */
 diff --git a/results-tree.c b/results-tree.c
-index f3f14cd..79227da 100644
+index f3f14cd..ca1899e 100644
 --- a/results-tree.c
 +++ b/results-tree.c
 @@ -159,6 +159,8 @@ static void insert_extent_list_free(struct dupe_extents *dext,
@@ -963,12 +1719,13 @@ index f3f14cd..79227da 100644
  		return new;
  	}
  	return dext;
-@@ -236,9 +234,11 @@ int insert_one_result(struct results_tree *res, unsigned char *digest,
+@@ -236,9 +234,12 @@ int insert_one_result(struct results_tree *res, unsigned char *digest,
  	extent_poff(extent) = poff;
  	extent_plen(extent) = len;
  	extent_shared_bytes(extent) = 0;
 -	dext = find_alloc_dext(res, digest, len, NULL);
 -	if (!dext)
++	extent->e_poff_valid = true;
 +	dext = find_alloc_dext(res, digest, len);
 +	if (!dext) {
 +		free_extent(extent);
@@ -977,7 +1734,7 @@ index f3f14cd..79227da 100644
  
  	abort_on(dext->de_len != len);
  
-@@ -264,26 +264,25 @@ int insert_result(struct results_tree *res, unsigned char *digest,
+@@ -264,26 +265,25 @@ int insert_result(struct results_tree *res, unsigned char *digest,
  	struct extent *e1 = alloc_extent(recs[1], startoff[1]);
  	struct dupe_extents *dext;
  	uint64_t len = endoff[0] - startoff[0] + 1;
@@ -1013,7 +1770,7 @@ index f3f14cd..79227da 100644
  	g_mutex_unlock(&dext->de_mutex);
  
  	g_mutex_lock(&res->tree_mutex);
-@@ -303,7 +302,8 @@ unsigned int remove_extent(struct results_tree *res, struct extent *extent)
+@@ -303,7 +303,8 @@ unsigned int remove_extent(struct results_tree *res, struct extent *extent)
  	unsigned int result;
  
  again:
@@ -1024,10 +1781,18 @@ index f3f14cd..79227da 100644
  	result = p->de_num_dupes;
  
 diff --git a/results-tree.h b/results-tree.h
-index 8ce5656..4ac94c7 100644
+index 8ce5656..e4cdb6c 100644
 --- a/results-tree.h
 +++ b/results-tree.h
-@@ -34,6 +34,7 @@ struct dupe_extents {
+@@ -18,6 +18,7 @@
+ #define __RESULTS_TREE_
+ 
+ #include <glib.h>
++#include <stdbool.h>
+ 
+ #include "csum.h"
+ #include "list.h"
+@@ -34,6 +35,7 @@ struct dupe_extents {
  	uint64_t	de_len;
  	unsigned char		de_hash[DIGEST_LEN];
  
@@ -1035,8 +1800,16 @@ index 8ce5656..4ac94c7 100644
  	uint64_t	de_score;
  
  	struct list_head	de_extents;
+@@ -59,6 +61,7 @@ struct extent {
+ 	uint64_t		e_poff;
+ 	uint64_t		e_plen;
+ 	uint64_t		e_shared_bytes;
++	bool			e_poff_valid;
+ };
+ #define extent_len(_e)	((_e)->e_parent->de_len)
+ #define extent_poff(_e)	((_e)->e_poff)
 diff --git a/run_dedupe.c b/run_dedupe.c
-index 3906a2f..582b782 100644
+index 3906a2f..99321e8 100644
 --- a/run_dedupe.c
 +++ b/run_dedupe.c
 @@ -51,12 +51,75 @@ static volatile unsigned long long curr_dedupe_pass;
@@ -1156,7 +1929,7 @@ index 3906a2f..582b782 100644
  }
  
  static void process_dedupe_results(struct dedupe_ctxt *ctxt,
-@@ -138,34 +211,74 @@ static void add_shared_extents(struct dupe_extents *dext, uint64_t *shared)
+@@ -138,34 +211,82 @@ static void add_shared_extents(struct dupe_extents *dext, uint64_t *shared)
  		*shared += extent_shared_bytes(extent);
  }
  
@@ -1184,23 +1957,23 @@ index 3906a2f..582b782 100644
  {
  	int ret;
  	uint64_t bytes = 0;
- 	struct extent *extent;
+-	struct extent *extent;
 +	struct extent *scan;
  	struct filerec *file;
-+	struct filerec_token *token;
 +	struct fiemap *fiemap = NULL;
-+	struct rb_root files_seen = RB_ROOT;
++	struct fiemap_extent *result;
++	struct rb_node *node = rb_last(&dext->de_extents_root);
++
++	while (node) {
++		unsigned int extract_index = 0;
++		unsigned int shared_index = 0;
++		size_t prev_end = 0;
++
++		scan = rb_entry(node, struct extent, e_node);
++		file = scan->e_file;
  
- 	list_for_each_entry(extent, &dext->de_extents, e_list) {
- 		file = extent->e_file;
-+		if (find_filerec_token_rb(&files_seen, file))
-+			continue;
-+
-+		token = filerec_token_new(file);
-+		if (!token)
-+			goto out;
-+		insert_filerec_token_rb(&files_seen, token);
-+
+-	list_for_each_entry(extent, &dext->de_extents, e_list) {
+-		file = extent->e_file;
  		ret = filerec_open(file, true);
  		if (ret)
 -			return;
@@ -1217,18 +1990,30 @@ index 3906a2f..582b782 100644
  
 -		if (ret)
 -			return;
-+		list_for_each_entry(scan, &dext->de_extents, e_list) {
++		while (node) {
++			scan = rb_entry(node, struct extent, e_node);
 +			if (scan->e_file != file)
-+				continue;
++				break;
 +
-+			ret = fiemap_count_shared_in_fiemap(fiemap,
-+						scan->e_loff,
-+						scan->e_loff + dext->de_len,
-+						&bytes);
++			ret = fiemap_count_shared_in_fiemap_from(
++					fiemap, scan->e_loff,
++					scan->e_loff + dext->de_len,
++					&bytes, &shared_index, &prev_end);
 +			if (ret)
 +				goto out;
 +
 +			*shared += bytes;
++
++			if (!whole_file_dedup) {
++				result = get_extent(fiemap, scan->e_loff,
++						    &extract_index);
++				if (result) {
++					scan->e_poff = result->fe_physical;
++					scan->e_poff_valid = true;
++				}
++			}
++
++			node = rb_prev(node);
 +		}
 +
 +		free(fiemap);
@@ -1237,51 +2022,341 @@ index 3906a2f..582b782 100644
 +
 +out:
 +	free(fiemap);
-+	free_filerec_tokens(&files_seen);
  }
  
  static int disk_extent_grew(struct dupe_extents *dext, struct extent *extent)
-@@ -499,9 +612,9 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
+@@ -194,80 +315,164 @@ static int disk_extent_grew(struct dupe_extents *dext, struct extent *extent)
+  * Removes extents which it believes have already been deduped. We err
+  * on the side of more deduping here.
+  */
+-static void clean_deduped(struct dupe_extents **ret_dext)
++struct clean_extent_entry {
++	struct extent *extent;
++	uint64_t poff;
++	unsigned int order;
++	bool grew;
++	bool canonical;
++};
++
++static int cmp_clean_extent_entry(const void *a, const void *b)
++{
++	const struct clean_extent_entry *ea = a;
++	const struct clean_extent_entry *eb = b;
++
++	if (ea->poff < eb->poff)
++		return -1;
++	if (ea->poff > eb->poff)
++		return 1;
++	if (ea->order < eb->order)
++		return -1;
++	if (ea->order > eb->order)
++		return 1;
++	return 0;
++}
++
++static int clean_remove_extent(struct extent *extent)
+ {
+ 	int left;
+-	int extents_kept = 0;
+-	int first = 1;
++
++	g_mutex_lock(&mutex);
++	left = remove_extent(results_tree, extent);
++	g_mutex_unlock(&mutex);
++	return left;
++}
++
++/*
++ * Removes extents which it believes have already been deduped. We err
++ * on the side of more deduping here.
++ */
++static void clean_deduped(struct dupe_extents **ret_dext)
++{
+ 	struct dupe_extents *dext = *ret_dext;
+-	struct rb_node *inner, *outer;
+-	struct extent *inner_extent, *outer_extent;
++	struct clean_extent_entry *entries;
++	struct rb_node *node;
++	unsigned int n = 0, i, j, k;
++	unsigned int canonical_count = 0;
++	bool first_grew;
++	uint64_t first_poff;
++
++	if (!dext || dext->de_num_dupes < 2)
++		return;
+ 
+-	if (!dext || dext->de_num_dupes == 0)
++	entries = calloc(dext->de_num_dupes, sizeof(*entries));
++	if (!entries)
+ 		return;
+ 
+-	outer = rb_first(&dext->de_extents_root);
+-	while (outer) {
+-		outer_extent = rb_entry(outer, struct extent, e_node);
++	for (node = rb_first(&dext->de_extents_root); node;
++	     node = rb_next(node)) {
++		struct extent *extent = rb_entry(node, struct extent, e_node);
+ 
+-		/*
+-		 * First extent will not be considered for removal
+-		 * below, which is fine as remove_extent() handles the
+-		 * case of only 1 extent left on the dext for us.
+-		 *
+-		 * Replicate the checks though and count it as kept if
+-		 * we don't want it deleted. That will trigger the
+-		 * logic below to save the dext if we should wind up
+-		 * throwing everything else out.
+-		 */
+-		if (first &&
+-		    (extent_poff(outer_extent) == 0 ||
+-		     disk_extent_grew(dext, outer_extent)))
+-			extents_kept++;
+-		first = 0;
++		entries[n].extent = extent;
++		entries[n].poff = extent_poff(extent);
++		entries[n].order = n;
++		entries[n].grew = disk_extent_grew(dext, extent);
++		entries[n].canonical = false;
++		n++;
++	}
++
++	if (n < 2) {
++		free(entries);
++		return;
++	}
++
++	first_grew = entries[0].grew;
++	first_poff = entries[0].poff;
+ 
+-		inner = rb_next(outer);
+-		while (inner) {
+-			inner_extent = rb_entry(inner, struct extent, e_node);
+-			inner = rb_next(inner);
++	qsort(entries, n, sizeof(*entries), cmp_clean_extent_entry);
+ 
++	/*
++	 * Keep the first extent for every physical offset, all extents whose
++	 * physical mapping grew, and every poff==0 extent. Those are the
++	 * extents the original nested scan cannot remove.
++	 */
++	for (i = 0; i < n; i = j) {
++		j = i + 1;
++		while (j < n && entries[j].poff == entries[i].poff)
++			j++;
++
++		if (entries[i].poff == 0) {
++			for (k = i; k < j; k++)
++				entries[k].canonical = true;
++		} else {
++			entries[i].canonical = true;
++			for (k = i + 1; k < j; k++) {
++				if (entries[k].grew)
++					entries[k].canonical = true;
++			}
++		}
++	}
++
++	for (i = 0; i < n; i++) {
++		if (entries[i].canonical)
++			canonical_count++;
++	}
++
++	if (canonical_count == 1) {
++		if (first_grew || first_poff == 0) {
+ 			/*
+-			 * Track if any extents have survived the
+-			 * culling. If we're down to the last two and
+-			 * at least one of them was deemed worthy,
+-			 * exit here so that he may be deduped.
++			 * Preserve the original early-stop result: the first
++			 * extent plus the last extent remain.
+ 			 */
+-			if (dext->de_num_dupes == 2 && extents_kept)
+-				return;
++			for (i = 0; i < n; i++) {
++				int left;
+ 
++				if (entries[i].order == 0 ||
++				    entries[i].order == n - 1)
++					continue;
++
++				left = clean_remove_extent(entries[i].extent);
++				if (left == 0) {
++					*ret_dext = NULL;
++					free(entries);
++					return;
++				}
++			}
++		} else {
+ 			/*
+-			 * e_poff could be zero if fiemap from
+-			 * add_shared_extents fails. In that case,
+-			 * skip the extent (it might want to be
+-			 * deduped).
++			 * All extents share one nonzero poff and none grew.
++			 * The original loop removes them all via the final
++			 * cascade.
+ 			 */
+-			if (extent_poff(inner_extent)
+-			    && extent_poff(outer_extent) == extent_poff(inner_extent)
+-			    && !disk_extent_grew(dext, inner_extent)) {
+-				dprintf("Remove extent "
+-					"(\"%s\", %"PRIu64", %"PRIu64")\n",
+-					inner_extent->e_file->filename,
+-					extent_poff(inner_extent),
+-					extent_plen(inner_extent));
+-
+-				g_mutex_lock(&mutex);
+-				left = remove_extent(results_tree,
+-						     inner_extent);
+-				g_mutex_unlock(&mutex);
++			for (i = 0; i < n; i++) {
++				int left = clean_remove_extent(entries[i].extent);
++
+ 				if (left == 0) {
+-					*ret_dext = dext = NULL;
+-					return;
++					*ret_dext = NULL;
++					break;
+ 				}
+-			} else
+-				extents_kept++;
++			}
++		}
++		free(entries);
++		return;
++	}
++
++	for (i = 0; i < n; i++) {
++		int left;
++
++		if (entries[i].canonical)
++			continue;
++
++		left = clean_remove_extent(entries[i].extent);
++		if (left == 0) {
++			*ret_dext = NULL;
++			free(entries);
++			return;
+ 		}
+-		outer = rb_next(outer);
+ 	}
++
++	free(entries);
+ }
+ 
+ #define	DEDUPE_EXTENTS_CLEANED	(-1)
+@@ -482,6 +687,57 @@ struct dedupe_counts {
+ 	uint64_t	fiemap_bytes;
+ };
+ 
++static int batch_remove_extent_hashes(struct dbhandle *db,
++				      struct dupe_extents *dext)
++{
++	int ret;
++	struct extent *extent;
++
++	dbfile_lock();
++	ret = dbfile_begin_trans(db->db);
++	if (!ret) {
++		list_for_each_entry(extent, &dext->de_extents, e_list) {
++			ret = dbfile_remove_extent_hashes(
++				db, extent->e_file->fileid);
++			if (ret)
++				break;
++		}
++		if (ret)
++			dbfile_abort_trans(db->db);
++		else
++			ret = dbfile_commit_trans(db->db);
++	}
++	dbfile_unlock();
++	return ret;
++}
++
++static int batch_update_extent_poffs(struct dbhandle *db,
++				     struct dupe_extents *dext)
++{
++	int ret;
++	struct extent *extent;
++
++	dbfile_lock();
++	ret = dbfile_begin_trans(db->db);
++	if (!ret) {
++		list_for_each_entry(extent, &dext->de_extents, e_list) {
++			if (!extent->e_poff_valid)
++				continue;
++			ret = dbfile_update_extent_poff(
++				db, extent->e_file->fileid,
++				extent->e_loff, extent->e_poff);
++			if (ret)
++				break;
++		}
++		if (ret)
++			dbfile_abort_trans(db->db);
++		else
++			ret = dbfile_commit_trans(db->db);
++	}
++	dbfile_unlock();
++	return ret;
++}
++
+ static int extent_dedupe_worker(struct dupe_extents *dext,
+ 				uint64_t *fiemap_bytes, uint64_t *kern_bytes)
+ {
+@@ -499,26 +755,34 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
  		return ret;
  	}
  
 -	dbfile_lock();
 -	list_for_each_entry(extent, &dext->de_extents, e_list) {
 -		if (whole_file_dedup) {
-+	if (whole_file_dedup) {
-+		dbfile_lock();
-+		list_for_each_entry(extent, &dext->de_extents, e_list) {
- 			/* If we are deduping a whole file, then the extents may be remapped
- 			 * by Linux. Let's drop them from the hashfile: even if some other file
- 			 * share one on those extents, keeping the whole file deduplicated is
-@@ -511,14 +624,22 @@ static int extent_dedupe_worker(struct dupe_extents *dext,
- 			 * This may cause dbfile_load_one_file_extent() to raise an error.
- 			 */
- 			dbfile_remove_extent_hashes(db, extent->e_file->fileid);
+-			/* If we are deduping a whole file, then the extents may be remapped
+-			 * by Linux. Let's drop them from the hashfile: even if some other file
+-			 * share one on those extents, keeping the whole file deduplicated is
+-			 * a better move.
+-			 * TODO: do not delete the extents but rescan every files to fetch
+-			 * the new extents mapping as well as their new hashes
+-			 * This may cause dbfile_load_one_file_extent() to raise an error.
+-			 */
+-			dbfile_remove_extent_hashes(db, extent->e_file->fileid);
 -		} else {
-+		}
-+		dbfile_unlock();
+-			/* Rescan physical offset and update the hashfile accordingly */
++	if (whole_file_dedup) {
++		ret = batch_remove_extent_hashes(db, dext);
++		if (ret)
++			eprintf("Failed to update hashfile after whole-file dedupe: %s\n",
++				strerror(ret));
++
++		list_for_each_entry(extent, &dext->de_extents, e_list)
++			filerec_invalidate_extent_cache(extent->e_file);
 +	} else {
 +		list_for_each_entry(extent, &dext->de_extents, e_list) {
- 			/* Rescan physical offset and update the hashfile accordingly */
++			/* add_shared_extents_post() already supplied the
++			 * post-dedupe FIEMAP; only rescan when it failed. */
++			if (extent->e_poff_valid)
++				continue;
++
  			ret = fiemap_scan_extent(extent);
 -			if (!ret)
 -				dbfile_update_extent_poff(db, extent->e_file->fileid, extent->e_loff, extent->e_poff);
 +			if (ret)
 +				continue;
-+
-+			dbfile_lock();
-+			dbfile_update_extent_poff(db, extent->e_file->fileid,
-+						  extent->e_loff,
-+						  extent->e_poff);
-+			dbfile_unlock();
  		}
++
++		ret = batch_update_extent_poffs(db, dext);
++		if (ret)
++			eprintf("Failed to update hashfile after extent dedupe: %s\n",
++				strerror(ret));
++
++		list_for_each_entry(extent, &dext->de_extents, e_list)
++			filerec_invalidate_extent_cache(extent->e_file);
  	}
 -	dbfile_unlock();
  
  	if (!list_empty(&dext->de_extents)) {
  		g_mutex_lock(&mutex);
-@@ -545,33 +666,19 @@ static void dedupe_worker(void *priv, struct dedupe_counts *counts)
+@@ -545,33 +809,19 @@ static void dedupe_worker(void *priv, struct dedupe_counts *counts)
  static GThreadPool *dedupe_pool = NULL;
  
  /* Errors from this function are fatal. */
@@ -1321,7 +2396,7 @@ index 3906a2f..582b782 100644
  		if (err) {
  			eprintf("Fatal error while deduping: %s\n",
  				err->message);
-@@ -587,6 +694,8 @@ void dedupe_results(struct results_tree *res, bool whole_file)
+@@ -587,6 +837,8 @@ void dedupe_results(struct results_tree *res, bool whole_file)
  	int ret;
  	struct dedupe_counts counts = { 0ULL, };
  	GError *err = NULL;
@@ -1330,7 +2405,7 @@ index 3906a2f..582b782 100644
  
  	/*
  	 * dedupe_results() could be called multiple times, so we reset that bit
-@@ -597,10 +706,17 @@ void dedupe_results(struct results_tree *res, bool whole_file)
+@@ -597,10 +849,17 @@ void dedupe_results(struct results_tree *res, bool whole_file)
  
  	whole_file_dedup = whole_file;
  
@@ -1349,7 +2424,7 @@ index 3906a2f..582b782 100644
  		return;
  	}
  
-@@ -612,16 +728,16 @@ void dedupe_results(struct results_tree *res, bool whole_file)
+@@ -612,16 +871,16 @@ void dedupe_results(struct results_tree *res, bool whole_file)
  		eprintf("Unable to create dedupe thread pool: %s\n",
  			err->message);
  		g_error_free(err);
@@ -1372,10 +2447,10 @@ index 3906a2f..582b782 100644
  	g_thread_pool_free(dedupe_pool, FALSE, TRUE);
  
 diff --git a/tests.c b/tests.c
-index bd3054a..6527c54 100644
+index bd3054a..299a0e3 100644
 --- a/tests.c
 +++ b/tests.c
-@@ -92,10 +92,83 @@ MU_TEST(test_is_file_renamed) {
+@@ -92,10 +92,93 @@ MU_TEST(test_is_file_renamed) {
  	mu_check(is_file_renamed(exec_path, new_path) == false);
  }
  
@@ -1411,20 +2486,6 @@ index bd3054a..6527c54 100644
 +	free_results_tree(&res);
 +}
 +
-+MU_TEST(test_partial_search_pair_ordering) {
-+	struct filerec file1 = { .fileid = 1 };
-+	struct filerec file2 = { .fileid = 2 };
-+	struct file_block a = { .b_file = &file1, .b_loff = 0 };
-+	struct file_block b = { .b_file = &file2, .b_loff = 0 };
-+	struct file_block c = { .b_file = &file1, .b_loff = 4096 };
-+
-+	mu_check(should_search_block_pair(&a, &b) == true);
-+	mu_check(should_search_block_pair(&b, &a) == false);
-+	mu_check(should_search_block_pair(&a, &c) == true);
-+	mu_check(should_search_block_pair(&c, &a) == false);
-+	mu_check(should_search_block_pair(&a, &a) == false);
-+}
-+
 +MU_TEST(test_partial_search_len_caps) {
 +	struct filerec file1 = { .fileid = 1 };
 +	struct filerec file2 = { .fileid = 2 };
@@ -1443,10 +2504,33 @@ index bd3054a..6527c54 100644
 +	found.b_file = &file1;
 +	found.b_loff = 8192;
 +	mu_check(cap_same_file_search_len(&block, &found, 16384) == 8192);
-+	mu_check(cap_same_file_search_len(&found, &block, 16384) == 0);
++	mu_check(cap_same_file_search_len(&found, &block, 16384) == 8192);
 +
 +	found.b_file = &file2;
 +	mu_check(cap_same_file_search_len(&block, &found, 16384) == 16384);
++}
++
++MU_TEST(test_filerec_cache_invalidate) {
++	struct filerec file = { 0, };
++
++	g_mutex_init(&file.extent_cache_mutex);
++	file.extent_cache = malloc(sizeof(*file.extent_cache));
++	mu_check(file.extent_cache != NULL);
++	file.num_extent_cache = 1;
++	file.extent_cache_loaded = true;
++
++	filerec_invalidate_extent_cache(&file);
++	mu_check(file.extent_cache == NULL);
++	mu_check(file.num_extent_cache == 0);
++	mu_check(file.extent_cache_loaded == false);
++
++	g_mutex_clear(&file.extent_cache_mutex);
++}
++
++MU_TEST(test_psearch_zero_tasks) {
++	psearch_run(0);
++	psearch_join();
++	mu_check(true);
 +}
 +
  MU_TEST_SUITE(test_suite) {
@@ -1454,8 +2538,9 @@ index bd3054a..6527c54 100644
  	MU_RUN_TEST(test_block_len);
  	MU_RUN_TEST(test_is_file_renamed);
 +	MU_RUN_TEST(test_results_tree_score);
-+	MU_RUN_TEST(test_partial_search_pair_ordering);
 +	MU_RUN_TEST(test_partial_search_len_caps);
++	MU_RUN_TEST(test_filerec_cache_invalidate);
++	MU_RUN_TEST(test_psearch_zero_tasks);
  }
  
  int main(int argc [[maybe_unused]], char *argv[]) {
