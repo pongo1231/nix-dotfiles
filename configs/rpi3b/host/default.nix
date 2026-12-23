@@ -4,11 +4,6 @@
   ...
 }:
 {
-  services.scx-loader = {
-    enable = lib.mkForce false;
-    schedsPackages = lib.mkForce [ ];
-  };
-
   fileSystems."/" = {
     device = "/dev/mmcblk0p2";
     fsType = "ext4";
