@@ -29,18 +29,22 @@ which involves btrfs quota:
   default        each file's own extents are read with BTRFS_IOC_TREE_SEARCH_V2
                  (one call per file), so sizes are compression-exact, and
                  sharing is decided by inode identity plus the link/clone
-                 operations the stream reported.
-  --fast         no ioctls at all: sizes come from st_blocks, so a compressed
-                 file is counted at its uncompressed size.
+                 operations the stream reported.  Sharing is best-effort for
+                 extents shared with unrelated inodes; use --extent-refs when
+                 that must be exact.
+  --fast         no extent or inode ioctls: sizes come from st_blocks, so a
+                 compressed file is counted at its uncompressed size and a
+                 renamed file is identified by its path rather than inode
+                 generation.
   --extent-refs  additionally reads the global refcount of each extent from the
-                 extent tree, which makes sharing exact -- including partial
-                 sharing of one file -- but walks the extent tree, so it is
-                 much slower on a large filesystem.
+                 extent tree, which makes sharing exact at the filesystem
+                 generation checked before and after the scan -- but walks the
+                 extent tree, so it is much slower on a large filesystem.
 """
 
 import argparse
-import atexit
 import concurrent.futures
+import errno
 import fcntl
 import hashlib
 import json
@@ -54,17 +58,23 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 
 BTRFS = "btrfs"
 GDU = "gdu"
-REF_NAME = ".snappers-ref"
+REF_PREFIX = ".snappers-ref-"
+LEGACY_REF_NAME = ".snappers-ref"
 CACHE_DIR = "/var/cache/snapps"
+LOCK_DIR = "/run/lock"
 VERSION = "2.1.0"
 # Bumped whenever the way rows are derived changes, so a cache written by an
-# older build can never be replayed under newer rules.  4: the size column is
-# one of "sizes" (extent-exact bytes), "blocks" (st_blocks) or "refs"
-# (extent-exact and refcount-filtered), recorded in the header.
-CACHE_SCHEMA = 4
+# older build can never be replayed under newer rules. 6: rows carry the full
+# 64-bit Btrfs inode generation (from the inode item), clone coverage is
+# interval-based, refs mode is tied to the global filesystem generation, and
+# the size column is one of "sizes" (extent-exact bytes), "blocks"
+# (st_blocks) or "refs" (extent-exact and refcount-filtered), recorded in the
+# header.
+CACHE_SCHEMA = 6
 
 # `btrfs receive --dump` operations that prove the path exists in the snapshot
 # that was sent.  Everything else (unlink, rmdir, chmod, chown, utimes,
@@ -136,7 +146,10 @@ def _unescape(raw: bytes) -> bytes:
     def replace(match):
         text = match.group(1)
         if len(text) == 3 and text.isdigit():
-            return bytes((int(text, 8),))
+            value = int(text, 8)
+            if value > 255:
+                raise SnappsError("malformed btrfs octal escape in dump line")
+            return bytes((value,))
         return _ESCAPE_BYTES.get(text[0], text[0]).to_bytes(1, "big")
 
     return _ESCAPE_PATTERN.sub(replace, raw)
@@ -144,6 +157,14 @@ def _unescape(raw: bytes) -> bytes:
 
 class SnappsError(Exception):
     """A fatal, user-visible failure."""
+
+
+class SnappsInterrupt(BaseException):
+    """Raised by the signal handler so normal finally blocks can clean up."""
+
+    def __init__(self, signum: int):
+        super().__init__(f"interrupted by signal {signum}")
+        self.signum = signum
 
 
 # --------------------------------------------------------------------------
@@ -155,6 +176,98 @@ def stderr_of(result: subprocess.CompletedProcess) -> str:
     return result.stderr.decode(errors="replace").strip()
 
 
+def _path_digest(path: str, length: int = 64) -> str:
+    return hashlib.sha256(os.fsencode(os.path.abspath(path))).hexdigest()[:length]
+
+
+def _is_snapshot_name(name: str) -> bool:
+    return name.isascii() and name.isdigit()
+
+
+def is_ref_name(name: str) -> bool:
+    return name == LEGACY_REF_NAME or name.startswith(REF_PREFIX)
+
+
+class _SignalGuard:
+    """Turn SIGINT/SIGTERM/SIGHUP into an exception for finally cleanup.
+
+    The handler only raises.  All process/subprocess/lock cleanup happens in
+    normal finally blocks, never inside the signal handler.
+    """
+
+    SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+    def __init__(self):
+        self._old = {}
+
+    def __enter__(self):
+        if threading.current_thread() is not threading.main_thread():
+            return self
+        for signum in self.SIGNALS:
+            try:
+                self._old[signum] = signal.getsignal(signum)
+                signal.signal(signum, _raise_signal)
+            except (OSError, ValueError):
+                pass
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb):
+        for signum, handler in self._old.items():
+            try:
+                signal.signal(signum, handler)
+            except (OSError, ValueError):
+                pass
+        return False
+
+
+def _raise_signal(signum, _frame) -> None:
+    raise SnappsInterrupt(signum)
+
+
+class SnapshotLock:
+    """Serialize snapps operations for one SNAPSHOT_DIR."""
+
+    def __init__(self, snapshot_dir: str):
+        name = f"snapps-{_path_digest(snapshot_dir, 32)}.lock"
+        self.path = os.path.join(LOCK_DIR, name)
+        self._fd = None
+
+    def __enter__(self):
+        try:
+            os.makedirs(LOCK_DIR, mode=0o755, exist_ok=True)
+            fd = os.open(
+                self.path,
+                os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW,
+                0o600,
+            )
+        except OSError as error:
+            raise SnappsError(
+                f"cannot open lock {self.path}: {error.strerror}"
+            ) from None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            os.close(fd)
+            if error.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+                raise SnappsError(
+                    f"another snapps is already operating on this snapshot directory"
+                ) from None
+            raise SnappsError(
+                f"cannot lock {self.path}: {error.strerror}"
+            ) from None
+        self._fd = fd
+        return self
+
+    def __exit__(self, _exc_type, _exc, _tb):
+        if self._fd is not None:
+            try:
+                fcntl.flock(self._fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self._fd)
+                self._fd = None
+        return False
+
+
 def _check_euid() -> None:
     if os.geteuid() != 0:
         raise SnappsError("must be run as root")
@@ -162,25 +275,39 @@ def _check_euid() -> None:
 
 def is_subvolume(path: str) -> bool:
     """Whether `path` is a btrfs subvolume (requires root, like the rest)."""
-    return (
-        subprocess.run(
-            [BTRFS, "subvolume", "show", path],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ).returncode
-        == 0
-    )
+    try:
+        return (
+            subprocess.run(
+                [BTRFS, "subvolume", "show", path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode
+            == 0
+        )
+    except OSError as error:
+        raise SnappsError(
+            f"cannot run {BTRFS} subvolume show: {error.strerror}"
+        ) from None
 
 
 def subvolume_info(path: str) -> dict:
-    """Parsed `btrfs subvolume show` output, or {} when not a subvolume."""
-    result = subprocess.run(
-        [BTRFS, "subvolume", "show", path],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
+    """Parsed `btrfs subvolume show` output; raises on command failure."""
+    try:
+        result = subprocess.run(
+            [BTRFS, "subvolume", "show", path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as error:
+        raise SnappsError(
+            f"cannot run {BTRFS} subvolume show: {error.strerror}"
+        ) from None
     if result.returncode != 0:
-        return {}
+        detail = stderr_of(result)
+        raise SnappsError(
+            f"cannot inspect btrfs subvolume {path}: "
+            f"{detail or f'{BTRFS} exited {result.returncode}'}"
+        )
     info = {}
     for line in result.stdout.decode(errors="replace").splitlines():
         key, sep, value = line.partition(":")
@@ -214,27 +341,179 @@ def set_subvolume_ro(snapshot_root: str, readonly: bool) -> subprocess.Completed
     )
 
 
-def _reraise(error: OSError) -> None:
-    raise error
+def _proc_fd_path(fd: int) -> str:
+    return f"/proc/self/fd/{fd}"
 
 
-def remove_recursive(path: str) -> None:
-    """Equivalent of `rm -rf path`, without ever following symlinks."""
-    if not os.path.lexists(path):  # also matches dangling symlinks
+def set_subvolume_ro_fd(fd: int, readonly: bool) -> subprocess.CompletedProcess:
+    return set_subvolume_ro(_proc_fd_path(fd), readonly)
+
+
+def subvolume_is_readonly_fd(fd: int):
+    return subvolume_is_readonly(_proc_fd_path(fd))
+
+
+def subvolume_is_readonly(path: str):
+    """True/False for a subvolume's ro property, or None when unknown."""
+    try:
+        result = subprocess.run(
+            [BTRFS, "property", "get", "-ts", path, "ro"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    for line in result.stdout.decode(errors="replace").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "ro":
+            value = value.strip().lower()
+            if value in ("true", "false"):
+                return value == "true"
+    return None
+
+
+def is_subvolume_fd(fd: int) -> bool:
+    return is_subvolume(_proc_fd_path(fd))
+
+
+def _open_snapshot_root(snapshot_dir: str, name: str):
+    """Open `<snapshot_dir>/<name>/snapshot` with O_NOFOLLOW at every step."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+    try:
+        snapdir_fd = os.open(snapshot_dir, flags)
+    except OSError:
+        return None
+    try:
+        try:
+            name_fd = os.open(name, flags, dir_fd=snapdir_fd)
+        except OSError:
+            return None
+        try:
+            try:
+                return os.open("snapshot", flags, dir_fd=name_fd)
+            except OSError:
+                return None
+        finally:
+            os.close(name_fd)
+    finally:
+        os.close(snapdir_fd)
+
+
+def _open_parent_for_removal(
+    root_fd: int, relative: str, root_dev: int, root_real: str, mount_points
+):
+    parts = relative.lstrip("/").split("/")
+    if not parts or any(part in ("", ".", "..") for part in parts):
+        raise SnappsError(f"invalid path inside snapshot: {relative!r}")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+    parent_fd = os.dup(root_fd)
+    try:
+        for part in parts[:-1]:
+            try:
+                child_fd = os.open(part, flags, dir_fd=parent_fd)
+            except OSError as error:
+                raise SnappsError(
+                    f"cannot safely resolve parent of {relative}: "
+                    f"{error.strerror}"
+                ) from None
+            os.close(parent_fd)
+            parent_fd = child_fd
+            _check_removable_dir(parent_fd, root_dev, root_real, mount_points)
+        return parent_fd, parts[-1]
+    except BaseException:
+        os.close(parent_fd)
+        raise
+
+
+def _fd_is_mount(fd: int, root_real: str, mount_points) -> bool:
+    try:
+        path = os.readlink(_proc_fd_path(fd))
+    except OSError:
+        return False
+    if path.endswith(" (deleted)"):
+        path = path[: -len(" (deleted)")]
+    return path in mount_points and path != root_real
+
+
+def _check_removable_dir(fd: int, root_dev: int, root_real: str, mount_points) -> None:
+    st = os.fstat(fd)
+    if not stat.S_ISDIR(st.st_mode):
+        raise SnappsError("path changed from a directory during removal")
+    if st.st_dev != root_dev:
+        raise SnappsError("refusing to cross a filesystem boundary")
+    if _fd_is_mount(fd, root_real, mount_points):
+        raise SnappsError("refusing to cross a nested mount point")
+    if st.st_ino == 256 and is_subvolume_fd(fd):
+        raise SnappsError("refusing to descend into a nested btrfs subvolume")
+
+
+def _validate_tree_at(
+    parent_fd: int, name: str, root_dev: int, root_real: str, mount_points
+) -> None:
+    """Reject nested subvolumes/mounts before any deletion mutates the tree."""
+    try:
+        st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
         return
-    if os.path.islink(path) or not os.path.isdir(path):
-        os.unlink(path)
+    if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
         return
-    for root, dirs, files in os.walk(path, topdown=False, onerror=_reraise):
-        for name in files:
-            os.unlink(os.path.join(root, name))
-        for name in dirs:
-            child = os.path.join(root, name)
-            if os.path.islink(child):
-                os.unlink(child)
-            else:
-                os.rmdir(child)
-    os.rmdir(path)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+    try:
+        child_fd = os.open(name, flags, dir_fd=parent_fd)
+    except OSError as error:
+        try:
+            st2 = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(st2.st_mode) or not stat.S_ISDIR(st2.st_mode):
+            return
+        raise SnappsError(f"cannot inspect directory during removal: {error.strerror}")
+    try:
+        _check_removable_dir(child_fd, root_dev, root_real, mount_points)
+        for child in os.listdir(child_fd):
+            _validate_tree_at(child_fd, child, root_dev, root_real, mount_points)
+    finally:
+        os.close(child_fd)
+
+
+def _remove_tree_at(
+    parent_fd: int, name: str, root_dev: int, root_real: str, mount_points
+) -> None:
+    """Remove one directory entry without following symlinks or crossing subvols."""
+    try:
+        st = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        os.unlink(name, dir_fd=parent_fd)
+        return
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW
+    try:
+        child_fd = os.open(name, flags, dir_fd=parent_fd)
+    except OSError as error:
+        try:
+            st2 = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(st2.st_mode) or not stat.S_ISDIR(st2.st_mode):
+            os.unlink(name, dir_fd=parent_fd)
+            return
+        raise SnappsError(f"cannot open directory for removal: {error.strerror}")
+    try:
+        _check_removable_dir(child_fd, root_dev, root_real, mount_points)
+        try:
+            children = os.listdir(child_fd)
+        except OSError as error:
+            raise SnappsError(f"cannot list directory for removal: {error.strerror}") from None
+        for child in children:
+            _remove_tree_at(
+                child_fd, child, root_dev, root_real, mount_points
+            )
+    finally:
+        os.close(child_fd)
+    os.rmdir(name, dir_fd=parent_fd)
 
 
 def snapshot_relative_path(raw: str) -> str:
@@ -257,11 +536,17 @@ def resolves_inside(path: str, root: str) -> bool:
     the live filesystem -- exactly what this tool promises never to touch.
     """
     resolved = os.path.realpath(path)
-    return resolved == root or resolved.startswith(root + os.sep)
+    root = os.path.realpath(root)
+    prefix = root if root.endswith(os.sep) else root + os.sep
+    return resolved == root or resolved.startswith(prefix)
 
 
 def snapshot_sort_key(name: str) -> tuple:
-    return (0, int(name), "") if name.isdigit() else (1, 0, name)
+    return (
+        (0, int(name), "")
+        if _is_snapshot_name(name)
+        else (1, 0, name)
+    )
 
 
 # --------------------------------------------------------------------------
@@ -286,26 +571,39 @@ def load_snapshots(snapshot_dir: str) -> list:
         raise SnappsError(f"cannot read {snapshot_dir}: {error.strerror}") from None
     snapshots = []
     for name in entries:
-        if not name.isdigit():
+        if not _is_snapshot_name(name):
             continue
-        root = os.path.join(snapshot_dir, name, "snapshot")
+        name_path = os.path.join(snapshot_dir, name)
+        root = os.path.join(name_path, "snapshot")
+        if os.path.islink(name_path) or os.path.islink(root):
+            continue
+        try:
+            st = os.lstat(root)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+            continue
         info = subvolume_info(root)
         if not info:
-            continue
+            raise SnappsError(f"cannot inspect snapshot {root}: no subvolume data")
         snapshots.append(Snapshot(name, root, info.get("Generation")))
     snapshots.sort(key=lambda snap: int(snap.id))
     return snapshots
 
 
 def ref_path(snapshot_dir: str) -> str:
-    """Where the temporary read-only reference snapshot lives.
+    """Unique temporary reference path for one SNAPSHOT_DIR.
 
-    The reference is placed on the mount point of the filesystem that holds the
-    live subvolume, which keeps it outside the live subvolume (and therefore out
-    of every snapshot) for the usual `<SUBVOLUME>/.snapshots` layout.
+    The name is scoped to the snapshot directory so `/home` and `/var/lib`
+    configs on the same filesystem cannot delete each other's reference.  A
+    reference is normally on the mount point (outside the live subvolume); if
+    the live subvolume itself is the mount root there is nowhere else on that
+    filesystem to put it, so it is a hidden, unique nested subvolume that the
+    stream parser excludes by name.
     """
     live = os.path.dirname(snapshot_dir)
-    return os.path.join(mount_point_of(live), REF_NAME)
+    name = f"{REF_PREFIX}{_path_digest(snapshot_dir, 16)}"
+    return os.path.join(mount_point_of(live), name)
 
 
 def _unescape_mountinfo(field: str) -> str:
@@ -323,19 +621,29 @@ def _unescape_mountinfo(field: str) -> str:
     return "".join(out)
 
 
+def _mount_points() -> set:
+    points = set()
+    try:
+        with open("/proc/self/mountinfo", "r", errors="replace") as mountinfo:
+            for line in mountinfo:
+                fields = line.split(" ")
+                if len(fields) >= 5:
+                    points.add(_unescape_mountinfo(fields[4]))
+    except OSError as error:
+        raise SnappsError(
+            f"cannot read /proc/self/mountinfo: {error.strerror}"
+        ) from None
+    return points
+
+
 def mount_point_of(path: str) -> str:
     """Longest mount point prefix of `path`, from /proc/self/mountinfo."""
     target = os.path.realpath(path)
     best = "/"
-    with open("/proc/self/mountinfo", "r", errors="replace") as mountinfo:
-        for line in mountinfo:
-            fields = line.split(" ")
-            if len(fields) < 5:
-                continue
-            point = _unescape_mountinfo(fields[4])
-            if target == point or target.startswith(point.rstrip("/") + "/"):
-                if len(point) > len(best):
-                    best = point
+    for point in _mount_points():
+        if target == point or target.startswith(point.rstrip("/") + "/"):
+            if len(point) > len(best):
+                best = point
     return best
 
 
@@ -345,82 +653,152 @@ def mount_point_of(path: str) -> str:
 
 _active_ref = [None]
 # In-flight `btrfs send`/`receive` processes.  They keep the reference
-# subvolume busy, so the signal handler has to drop them before it can delete.
+# subvolume busy, so cleanup has to terminate them before it can delete it.
 _active_children = set()
 _children_lock = threading.RLock()
 
 
-def _delete_ref(path: str) -> None:
-    """Delete the reference subvolume. Best-effort: cleanup paths call this."""
-    if not os.path.lexists(path) or not is_subvolume(path):
-        return
-    subprocess.run(
-        [BTRFS, "subvolume", "delete", path],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-
-
-def _cleanup_ref() -> None:
-    path, _active_ref[0] = _active_ref[0], None
-    if path is not None:
-        _delete_ref(path)
-
-
-def _on_signal(signum, _frame) -> None:
-    # `btrfs subvolume delete` fails while a `btrfs send` still has the
-    # reference open, so the in-flight pipelines go first: otherwise an
-    # interrupted run would leave the reference snapshot behind, pinning the
-    # live data it captured.
-    with _children_lock:
-        children = list(_active_children)
+def _terminate_children(children) -> None:
+    children = [child for child in children if child is not None]
     for child in children:
         try:
-            child.kill()
+            if child.poll() is None:
+                child.kill()
         except OSError:
             pass
     for child in children:
         try:
             child.wait(timeout=5)
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError:
             pass
-    _cleanup_ref()
-    signal.signal(signum, signal.SIG_DFL)
-    os.kill(os.getpid(), signum)
+        except subprocess.TimeoutExpired:
+            try:
+                child.kill()
+                child.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+
+def _kill_active_children() -> None:
+    with _children_lock:
+        children = list(_active_children)
+    _terminate_children(children)
+
+
+def _delete_ref(path: str) -> bool:
+    """Delete our read-only reference subvolume, warning on failure."""
+    if not os.path.lexists(path):
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError as error:
+        _progress(f"warning: cannot inspect reference {path}: {error.strerror}")
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        _progress(f"warning: refusing to delete non-directory reference {path}")
+        return False
+    try:
+        subvolume = is_subvolume(path)
+    except SnappsError as error:
+        _progress(f"warning: cannot inspect reference {path}: {error}")
+        return False
+    if not subvolume:
+        _progress(f"warning: refusing to delete non-subvolume {path}")
+        return False
+    if subvolume_is_readonly(path) is not True:
+        _progress(
+            f"warning: refusing to delete writable or unknown reference {path}"
+        )
+        return False
+    try:
+        result = subprocess.run(
+            [BTRFS, "subvolume", "delete", path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as error:
+        _progress(f"warning: cannot delete reference {path}: {error.strerror}")
+        return False
+    if result.returncode != 0:
+        _progress(
+            f"warning: could not delete reference {path}: {stderr_of(result)}"
+        )
+        return False
+    if os.path.lexists(path):
+        _progress(f"warning: reference {path} still exists after delete")
+        return False
+    return True
+
+
+def _cleanup_ref() -> None:
+    path = _active_ref[0]
+    if path is None:
+        return
+    if _delete_ref(path):
+        _active_ref[0] = None
+    else:
+        _progress(f"warning: reference snapshot {path} was left behind")
 
 
 def create_ref(ref: str, live: str) -> None:
-    if os.path.lexists(ref) and not is_subvolume(ref):
-        raise SnappsError(
-            f"{ref} exists and is not a btrfs subvolume; snapps uses that name "
-            "for its temporary read-only reference snapshot and will not touch "
-            "anything else. Move it out of the way and retry."
-        )
     if os.path.lexists(ref):
+        try:
+            st = os.lstat(ref)
+        except OSError as error:
+            raise SnappsError(
+                f"cannot inspect reference path {ref}: {error.strerror}"
+            ) from None
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            raise SnappsError(
+                f"{ref} exists and is not a btrfs subvolume; snapps uses that "
+                "name for its temporary read-only reference snapshot and will "
+                "not touch anything else."
+            )
+        if not is_subvolume(ref):
+            raise SnappsError(
+                f"{ref} exists and is not a btrfs subvolume; snapps uses that "
+                "name for its temporary read-only reference snapshot and will "
+                "not touch anything else."
+            )
+        if subvolume_is_readonly(ref) is not True:
+            raise SnappsError(
+                f"{ref} exists and is writable (or its ro property is unknown); "
+                "refusing to delete it as a stale reference"
+            )
         # A reference can be left behind by a killed run, and it pins a copy of
         # the live data taken when it was made, so it has to go -- but say so
         # rather than quietly reclaiming somebody else's snapshot.
         _progress(
-            f"removing the stale reference snapshot at {ref} left behind by an "
-            f"earlier run (it holds a copy of {live} from when it was created)"
+            f"removing the stale read-only reference snapshot at {ref} left "
+            f"behind by an earlier run (it holds a copy of {live} from when it "
+            "was created)"
         )
-    _delete_ref(ref)
-    result = subprocess.run(
-        [BTRFS, "subvolume", "snapshot", "-r", live, ref],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-    )
-    if result.returncode != 0:
-        raise SnappsError(f"cannot snapshot {live}: {stderr_of(result)}")
+        if not _delete_ref(ref):
+            raise SnappsError(f"cannot remove stale reference snapshot {ref}")
     _active_ref[0] = ref
-    atexit.register(_cleanup_ref)
-    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(signum, _on_signal)
+    try:
+        result = subprocess.run(
+            [BTRFS, "subvolume", "snapshot", "-r", live, ref],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+    except OSError as error:
+        _cleanup_ref()
+        raise SnappsError(
+            f"cannot start {BTRFS} snapshot for {live}: {error.strerror}"
+        ) from None
+    if result.returncode != 0:
+        _cleanup_ref()
+        raise SnappsError(f"cannot snapshot {live}: {stderr_of(result)}")
 
 
-def remove_ref(ref: str) -> None:
-    _active_ref[0] = None
-    _delete_ref(ref)
+def remove_ref(ref: str) -> bool:
+    if _delete_ref(ref):
+        if _active_ref[0] == ref:
+            _active_ref[0] = None
+        return True
+    _progress(f"warning: reference snapshot {ref} was left behind")
+    return False
 
 
 # --------------------------------------------------------------------------
@@ -452,7 +830,7 @@ def _relative(path: str, subvol_name: str):
     if not path or path.startswith("/"):
         return None
     parts = path.split("/")
-    if any(part in ("", ".", "..") for part in parts) or parts[0] == REF_NAME:
+    if any(part in ("", ".", "..") for part in parts) or is_ref_name(parts[0]):
         return None
     return path
 
@@ -471,34 +849,47 @@ def diff_paths(ref: str, root: str, subvol_name: str, progress=None):
     path already references (a hard link added inside the snapshot, or -- very
     commonly -- a file that was *renamed in the live subvolume* after the
     snapshot, which the kernel reports as `link ./s/old-name dest=new-name`).
-    `cloned` maps a path to the number of bytes the stream says it shares with
-    another file (`clone ... len=`), which is how reflink duplicates and
-    fully-deduplicated files show up.  Removing one directory entry that either
-    of those describes can never free its data.
+    `cloned` maps a path to a list of `(offset, length)` intervals reported by
+    the stream's `clone` operations.  Deletion coverage requires those intervals
+    to cover the whole file; partial clones are not treated as fully shared.
     """
     err_send = tempfile.TemporaryFile()
     err_recv = tempfile.TemporaryFile()
     paths = set()
     shared = set()
     cloned = {}
+    send = None
+    recv = None
     try:
-        send = subprocess.Popen(
-            [BTRFS, "send", "--no-data", "-p", ref, root],
-            stdout=subprocess.PIPE,
-            stderr=err_send,
-        )
         try:
-            recv = subprocess.Popen(
-                [BTRFS, "receive", "--dump"],
-                stdin=send.stdout,
+            send = subprocess.Popen(
+                [BTRFS, "send", "--no-data", "-p", ref, root],
                 stdout=subprocess.PIPE,
-                stderr=err_recv,
+                stderr=err_send,
             )
-        finally:
-            send.stdout.close()
+        except OSError as error:
+            raise SnappsError(
+                f"cannot start {BTRFS} send for {root}: {error.strerror}"
+            ) from None
         with _children_lock:
-            _active_children.update((send, recv))
+            _active_children.add(send)
         try:
+            try:
+                recv = subprocess.Popen(
+                    [BTRFS, "receive", "--dump"],
+                    stdin=send.stdout,
+                    stdout=subprocess.PIPE,
+                    stderr=err_recv,
+                )
+            except OSError as error:
+                raise SnappsError(
+                    f"cannot start {BTRFS} receive --dump for {root}: "
+                    f"{error.strerror}"
+                ) from None
+            finally:
+                send.stdout.close()
+            with _children_lock:
+                _active_children.add(recv)
             with recv.stdout:
                 lines = 0
                 for line in recv.stdout:
@@ -539,8 +930,9 @@ def diff_paths(ref: str, root: str, subvol_name: str, progress=None):
                         shared.add(relative)
                     elif title == b"clone":
                         length = _token_int(tokens[1:], b"len=")
-                        if length is not None:
-                            cloned[relative] = cloned.get(relative, 0) + length
+                        offset = _token_int(tokens[1:], b"offset=")
+                        if length is not None and offset is not None and length > 0:
+                            cloned.setdefault(relative, []).append((offset, length))
                 if lines and progress is not None:
                     progress.add_lines(lines)
             recv.wait()
@@ -560,9 +952,15 @@ def diff_paths(ref: str, root: str, subvol_name: str, progress=None):
                     f"receive(rc={recv.returncode}) "
                     f"{_read_tempfile(err_recv).strip()}"
                 )
+        except BaseException:
+            _terminate_children((recv, send))
+            raise
         finally:
             with _children_lock:
-                _active_children.difference_update((send, recv))
+                if send is not None:
+                    _active_children.discard(send)
+                if recv is not None:
+                    _active_children.discard(recv)
     finally:
         err_send.close()
         err_recv.close()
@@ -628,6 +1026,8 @@ _BTRFS_FILE_EXTENT_HDR_FMT = "<QQBBHB"
 _BTRFS_FILE_EXTENT_HDR_SIZE = 21
 # ... and the full packed struct, which is what a non-inline extent needs.
 _BTRFS_FILE_EXTENT_SIZE = 53
+_BTRFS_FILE_EXTENT_NUM_BYTES_OFFSET = 45
+_BTRFS_INODE_ITEM_KEY = 1
 _BTRFS_EXTENT_DATA_KEY = 108
 _BTRFS_EXTENT_ITEM_KEY = 168
 _BTRFS_SHARED_DATA_REF_KEY = 184
@@ -638,8 +1038,10 @@ _BTRFS_FILE_EXTENT_INLINE = 0
 _BTRFS_IOC_TREE_SEARCH_V2 = 0xC0709411
 _BTRFS_SEARCH_BATCH = 512
 _BTRFS_SEARCH_BUF = 1 << 16
-# bytenr -> refs for the whole run.  The cap keeps a 64-snapshot run bounded;
-# a cleared cache only costs time, never correctness.
+# bytenr -> refs for the whole run.  The cap keeps a 64-snapshot run bounded.
+# Access is protected by _ref_lock; clearing is done before a caller snapshots
+# the values it needs, and callers keep their own local answers so a concurrent
+# clear can only cost time.
 _REF_CACHE_LIMIT = 1 << 21
 # A run of the tree is only worth it while it is still answering questions:
 # the walk stops as soon as every wanted bytenr in the range has an answer, and
@@ -648,6 +1050,7 @@ _REF_CACHE_LIMIT = 1 << 21
 # Exceeding it fails loudly rather than crawling.
 _REF_SCAN_LIMIT = 50_000_000
 _ref_cache: dict = {}
+_ref_lock = threading.Lock()
 
 
 def _iter_search(
@@ -660,16 +1063,19 @@ def _iter_search(
     count: int = _BTRFS_SEARCH_BATCH,
     buf_size: int = _BTRFS_SEARCH_BUF,
 ):
-    """Yield `(objectid, offset, type, item)` for a key range, paging by cursor.
+    """Yield `(objectid, offset, type, item)` for a key range, paging correctly.
 
-    The kernel reports how many items it wrote into the flexible result buffer,
-    never how many bytes, so a batch shorter than the requested count is the
-    only exhaustion signal -- parsing on to the end of the buffer would re-read
-    the same batch for ever.  Paging advances the `(objectid, offset)` cursor
-    rather than the offset alone, or items at higher objectids would be skipped
-    whenever a batch spans several inodes.
+    Btrfs keys sort by `(objectid, type, offset)`. The search key only exposes a
+    type range, so paging must advance a full `(objectid, type, offset)` cursor:
+    advancing offset alone repeats items when several types share an objectid,
+    and advancing objectid alone skips items. `nr_items` is the number of items
+    that fit; a full buffer can return fewer than `count` while more remain, so
+    only a zero count means exhaustion.
     """
-    cursor_objectid, cursor_offset = min_objectid, 0
+    if min_type > max_type:
+        raise ValueError("_iter_search requires min_type <= max_type")
+    max_offset = (1 << 64) - 1
+    cursor_objectid, cursor_type, cursor_offset = min_objectid, min_type, 0
     while True:
         key = struct.pack(
             _BTRFS_SEARCH_KEY_FMT,
@@ -677,10 +1083,10 @@ def _iter_search(
             cursor_objectid,
             max_objectid,
             cursor_offset,
-            (1 << 64) - 1,
+            max_offset,
             0,
             (1 << 64) - 1,
-            min_type,
+            cursor_type,
             max_type,
             count,
             0,
@@ -697,6 +1103,7 @@ def _iter_search(
         data = bytes(buffer[_BTRFS_SEARCH_KEY_SIZE + 8 :])
         position = 0
         last = None
+        parsed = 0
         for _ in range(found):
             if position + _BTRFS_SEARCH_HDR_SIZE > len(data):
                 break
@@ -704,38 +1111,97 @@ def _iter_search(
                 _BTRFS_SEARCH_HDR_FMT, data, position
             )
             position += _BTRFS_SEARCH_HDR_SIZE
+            if position + length > len(data):
+                break
             item = data[position : position + length]
             position += length
-            last = (objectid, offset)
+            last = (objectid, item_type, offset)
+            parsed += 1
             yield objectid, offset, item_type, item
-        if found < count or last is None:
+        if found == 0:
             return
-        cursor_objectid, cursor_offset = last[0], last[1] + 1
+        if last is None or parsed != found:
+            raise SnappsError(
+                "btrfs tree search returned a truncated result buffer"
+            )
+        last_objectid, last_type, last_offset = last
+        if last_offset < max_offset:
+            cursor_objectid, cursor_type, cursor_offset = (
+                last_objectid,
+                last_type,
+                last_offset + 1,
+            )
+        elif last_type < max_type:
+            cursor_objectid, cursor_type, cursor_offset = (
+                last_objectid,
+                last_type + 1,
+                0,
+            )
+        elif last_objectid >= max_objectid:
+            return
+        else:
+            cursor_objectid, cursor_type, cursor_offset = (
+                last_objectid + 1,
+                min_type,
+                0,
+            )
+
+
+def _file_extent_record(item, offset: int):
+    """Decode a non-inline data extent, or None for inline/hole/malformed."""
+    if len(item) < _BTRFS_FILE_EXTENT_HDR_SIZE:
+        return None
+    _generation, _ram, _comp, _enc, _other, kind = struct.unpack_from(
+        _BTRFS_FILE_EXTENT_HDR_FMT, item, 0
+    )
+    if kind == _BTRFS_FILE_EXTENT_INLINE or len(item) < _BTRFS_FILE_EXTENT_SIZE:
+        return None
+    bytenr, disk_num_bytes = struct.unpack_from(
+        "<QQ", item, _BTRFS_FILE_EXTENT_HDR_SIZE
+    )
+    if bytenr == 0:  # a hole
+        return None
+    num_bytes = struct.unpack_from(
+        "<Q", item, _BTRFS_FILE_EXTENT_NUM_BYTES_OFFSET
+    )[0]
+    return offset, num_bytes, bytenr, disk_num_bytes
 
 
 def iter_extent_usage(fd: int, inode: int):
-    """Yield `(bytenr, disk_num_bytes)` per data extent of `inode`.
+    """Yield `(loff, num_bytes, bytenr, disk_num_bytes)` per data extent.
 
     Holes are skipped (they occupy nothing) and so is inline data: an inline
     extent lives in the file's own metadata item, so deleting that one file
     frees no data block at all.
     """
-    for _objectid, _offset, _type, item in _iter_search(
+    for _objectid, offset, _type, item in _iter_search(
         fd, 0, inode, inode, _BTRFS_EXTENT_DATA_KEY, _BTRFS_EXTENT_DATA_KEY
     ):
-        if len(item) < _BTRFS_FILE_EXTENT_HDR_SIZE:
-            continue
-        _generation, _ram, _comp, _enc, _other, kind = struct.unpack_from(
-            _BTRFS_FILE_EXTENT_HDR_FMT, item, 0
-        )
-        if kind == _BTRFS_FILE_EXTENT_INLINE or len(item) < _BTRFS_FILE_EXTENT_SIZE:
-            continue
-        bytenr, disk_num_bytes = struct.unpack_from(
-            "<QQ", item, _BTRFS_FILE_EXTENT_HDR_SIZE
-        )
-        if bytenr == 0:  # a hole
-            continue
-        yield bytenr, disk_num_bytes
+        record = _file_extent_record(item, offset)
+        if record is not None:
+            yield record
+
+
+def _inode_data(fd: int, inode: int):
+    """Return `(generation, [(loff, len, bytenr, disk_bytes), ...])` in one search."""
+    generation = 0
+    extents = []
+    for _objectid, offset, item_type, item in _iter_search(
+        fd,
+        0,
+        inode,
+        inode,
+        _BTRFS_INODE_ITEM_KEY,
+        _BTRFS_EXTENT_DATA_KEY,
+    ):
+        if item_type == _BTRFS_INODE_ITEM_KEY:
+            if len(item) >= 8:
+                generation = struct.unpack_from("<Q", item, 0)[0]
+        elif item_type == _BTRFS_EXTENT_DATA_KEY:
+            record = _file_extent_record(item, offset)
+            if record is not None:
+                extents.append(record)
+    return generation, extents
 
 
 def _extent_refs(fd: int, bytenrs) -> dict:
@@ -747,12 +1213,18 @@ def _extent_refs(fd: int, bytenrs) -> dict:
     size pass and this one) is recorded as None, i.e. "not known to be
     exclusive", which under-reports rather than over-reports.
     """
-    wanted = {bytenr for bytenr in bytenrs if bytenr not in _ref_cache}
-    if wanted:
+    bytenrs = list(bytenrs)
+    if not bytenrs:
+        return {}
+    with _ref_lock:
         if len(_ref_cache) > _REF_CACHE_LIMIT:
             _ref_cache.clear()
+        local = {bytenr: _ref_cache[bytenr] for bytenr in bytenrs if bytenr in _ref_cache}
+    wanted = {bytenr for bytenr in bytenrs if bytenr not in local}
+    if wanted:
         ordered = sorted(wanted)
         remaining = set(ordered)
+        found = {}
         # One ordered walk over the whole wanted range.  Batching this by
         # sub-ranges was measured to be counterproductive: the walk is
         # dominated by the cost of reaching the range at all (seconds per
@@ -765,7 +1237,7 @@ def _extent_refs(fd: int, bytenrs) -> dict:
             ordered[0],
             ordered[-1],
             _BTRFS_EXTENT_ITEM_KEY,
-            _BTRFS_SHARED_DATA_REF_KEY,
+            _BTRFS_EXTENT_ITEM_KEY,
         ):
             scanned += 1
             if scanned > _REF_SCAN_LIMIT:
@@ -780,14 +1252,43 @@ def _extent_refs(fd: int, bytenrs) -> dict:
                 continue
             if len(item) < _BTRFS_EXTENT_ITEM_SIZE:
                 continue
-            _ref_cache[objectid] = struct.unpack_from("<Q", item, 0)[0]
+            found[objectid] = struct.unpack_from("<Q", item, 0)[0]
             remaining.discard(objectid)
             if not remaining:
                 break
         # A bytenr with no extent item in range was freed underneath us.
         for bytenr in ordered:
-            _ref_cache.setdefault(bytenr, None)
-    return {bytenr: _ref_cache.get(bytenr) for bytenr in bytenrs}
+            found.setdefault(bytenr, None)
+        with _ref_lock:
+            _ref_cache.update(found)
+        local.update(found)
+    return {bytenr: local.get(bytenr) for bytenr in bytenrs}
+
+
+_BTRFS_UUID_RE = re.compile(rb"uuid:\s*([0-9a-fA-F-]{36})")
+
+
+def filesystem_generation(path: str):
+    """Global btrfs transaction generation from sysfs, or None if unavailable."""
+    try:
+        result = subprocess.run(
+            [BTRFS, "filesystem", "show", path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    match = _BTRFS_UUID_RE.search(result.stdout)
+    if not match:
+        return None
+    uuid = match.group(1).decode("ascii", errors="ignore")
+    try:
+        with open(f"/sys/fs/btrfs/{uuid}/generation", "r") as handle:
+            return int(handle.read().strip())
+    except (OSError, ValueError):
+        return None
 
 
 def extent_support(root: str) -> bool:
@@ -851,14 +1352,23 @@ def exact_entries(root: str, paths, progress=None, refcounts: bool = True) -> li
             except OSError:
                 continue  # raced with the deletion of the snapshot
             if stat.S_ISDIR(st.st_mode):
-                rows.append((relative, True, 0, 0, 0, 0))
+                rows.append((relative, True, 0, 0, 0, 0, 0))
                 continue
             index = len(rows)
-            rows.append((relative, False, 0, st.st_ino, st.st_size, st.st_mtime_ns))
+            rows.append(
+                (relative, False, 0, st.st_ino, st.st_size, st.st_mtime_ns, 0)
+            )
             if st.st_nlink > 1:
                 continue  # another link keeps every extent alive
             try:
-                extents = list(dict.fromkeys(iter_extent_usage(fd, st.st_ino)))
+                extents = sorted(
+                    {
+                        (bytenr, disk_num_bytes)
+                        for _loff, _num, bytenr, disk_num_bytes in iter_extent_usage(
+                            fd, st.st_ino
+                        )
+                    }
+                )
             except OSError:
                 unsized += 1
                 continue
@@ -869,7 +1379,15 @@ def exact_entries(root: str, paths, progress=None, refcounts: bool = True) -> li
             else:
                 row = rows[index]
                 total = sum(size for _bytenr, size in extents)
-                rows[index] = (row[0], row[1], total, row[3], row[4], row[5])
+                rows[index] = (
+                    row[0],
+                    row[1],
+                    total,
+                    row[3],
+                    row[4],
+                    row[5],
+                    row[6],
+                )
         if pending:
             bytenrs = sorted(
                 {bytenr for _index, extents in pending for bytenr, _size in extents}
@@ -884,7 +1402,15 @@ def exact_entries(root: str, paths, progress=None, refcounts: bool = True) -> li
                         freed += disk_num_bytes
                 if freed:
                     row = rows[index]
-                    rows[index] = (row[0], row[1], freed, row[3], row[4], row[5])
+                    rows[index] = (
+                        row[0],
+                        row[1],
+                        freed,
+                        row[3],
+                        row[4],
+                        row[5],
+                        row[6],
+                    )
             del pending
     finally:
         os.close(fd)
@@ -898,40 +1424,78 @@ def exact_entries(root: str, paths, progress=None, refcounts: bool = True) -> li
     return rows
 
 
-def _extent_size(fd: int, st) -> int:
-    """On-disk bytes of every extent an inode references, compression included.
+def _range_covered(intervals, start: int, end: int) -> bool:
+    """Whether clone intervals cover the logical range [start, end)."""
+    if end <= start or not intervals:
+        return False
+    spans = []
+    for offset, length in intervals:
+        if offset < 0 or length <= 0:
+            continue
+        span_start = max(start, offset)
+        span_end = min(end, offset + length)
+        if span_start < span_end:
+            spans.append((span_start, span_end))
+    if not spans:
+        return False
+    spans.sort()
+    covered = start
+    for span_start, span_end in spans:
+        if span_start > covered:
+            return False
+        if span_end > covered:
+            covered = span_end
+            if covered >= end:
+                return True
+    return covered >= end
 
-    One EXTENT_DATA query per inode; no extent-tree access, so this stays cheap
-    (~15 us/file) and is what replaces `st_blocks`, which counts the file's
-    logical blocks and therefore over-reports compressed data by the
-    compression ratio (10 MiB of zeros is 320 KiB, not 10 MiB).
+
+def _clones_cover_file(intervals, size: int) -> bool:
+    """Whether the clone intervals cover [0, size) without gaps."""
+    return _range_covered(intervals, 0, size)
+
+
+def _extent_size_from_extents(extents, cloned=()) -> int:
+    """On-disk bytes of private extents, compression included.
+
+    Extents whose whole logical range was cloned from another file are skipped;
+    the stream's clone intervals therefore make partial reflinks count only
+    their private extents, not the whole file.
     """
     total = 0
-    seen = set()
-    for bytenr, disk_num_bytes in iter_extent_usage(fd, st.st_ino):
-        if bytenr in seen:
-            continue
-        seen.add(bytenr)
-        total += disk_num_bytes
+    seen = {}
+    for loff, num_bytes, bytenr, disk_num_bytes in extents:
+        shared = bool(cloned) and _range_covered(
+            cloned, loff, loff + num_bytes
+        )
+        if bytenr not in seen:
+            seen[bytenr] = shared
+            if not shared:
+                total += disk_num_bytes
+        elif seen[bytenr] and not shared:
+            # The same physical extent is referenced by another range of this
+            # inode that was not cloned; count it once as private.
+            seen[bytenr] = False
+            total += disk_num_bytes
     return total
 
 
 def stat_entries(
     root: str, paths, shared: frozenset, cloned: dict, progress=None, sizes: bool = False
 ) -> list:
-    """(path, is_dir, blocks, ino, size, mtime_ns) for every diffed path.
+    """(path, is_dir, blocks, ino, size, mtime_ns, ino_generation) per path.
 
     Entries in `shared` hold no data of their own: their inode is referenced by
     another path (in the snapshot or in the live subvolume), so deleting this
     one directory entry frees nothing and they are reported with 0 bytes.  The
-    same goes for a file the stream reports as cloned end to end (`cloned`),
-    i.e. one whose extents are shared with another file, and for an inode with
-    more than one link, where removing this entry alone frees nothing.
+    same goes for a file whose clone intervals cover the whole file, and for an
+    inode with more than one link, where removing this entry alone frees nothing.
 
     With `sizes`, the byte count comes from the file's own extents instead of
-    `st_blocks`.  That is compression-exact and still requires no extent-tree
-    walk: how much of a file is shared is then decided by the identity and
-    link/clone rules above, exactly as in the `st_blocks` mode.
+    `st_blocks`. That is compression-exact and still requires no extent-tree
+    walk: clone intervals subtract cloned extents, while identity/link rules
+    remove fully shared entries. Sharing with unrelated inodes that was not
+    represented by a clone operation still requires `--extent-refs`.
     """
     rows = []
     seen = 0
@@ -944,26 +1508,35 @@ def stat_entries(
                 if not seen & 8191:
                     progress.add_paths(8192)
             try:
-                st = os.lstat(os.path.join(root, relative))
+                full_path = os.path.join(root, relative)
+                st = os.lstat(full_path)
             except OSError:
                 continue  # raced with the deletion of the snapshot, or a temp name
             if stat.S_ISDIR(st.st_mode):
-                rows.append((relative, True, 0, 0, 0, 0))
+                rows.append((relative, True, 0, 0, 0, 0, 0))
                 continue
-            if sizes:
+            full_clone = _clones_cover_file(
+                cloned.get(relative), st.st_size
+            )
+            zero = st.st_nlink > 1 or relative in shared or full_clone
+            generation = 0
+            if zero:
+                blocks = 0
+            elif sizes and stat.S_ISREG(st.st_mode) and st.st_size > 0:
                 try:
-                    blocks = _extent_size(fd, st)
+                    generation, extents = _inode_data(fd, st.st_ino)
                 except OSError:
                     unsized += 1
                     blocks = st.st_blocks * 512
+                else:
+                    blocks = _extent_size_from_extents(
+                        extents, cloned.get(relative, ())
+                    )
+            elif sizes:
+                # Empty files and non-regular entries carry no data extents.
+                blocks = 0
             else:
                 blocks = st.st_blocks * 512
-            if (
-                st.st_nlink > 1
-                or relative in shared
-                or cloned.get(relative, 0) >= st.st_size > 0
-            ):
-                blocks = 0
             rows.append(
                 (
                     relative,
@@ -972,6 +1545,7 @@ def stat_entries(
                     st.st_ino,
                     st.st_size,
                     st.st_mtime_ns,
+                    generation,
                 )
             )
     finally:
@@ -990,11 +1564,13 @@ def stat_entries(
 class ExclusiveKeys:
     """Identities that appear in more than one snapshot, and nothing else.
 
-    snapper snapshots share inodes: an unchanged file has one inode with the
-    same size and mtime in every snapshot that contains it, and its extents are
-    shared, so deleting it from one snapshot frees nothing.  Only an identity
-    `(path, inode, size, mtime)` that exists in exactly one snapshot is
-    reclaimable.
+    snapper snapshots share inodes: an unchanged or renamed file keeps its
+    inode, inode generation, size and mtime across snapshots, and its extents
+    are shared, so deleting it from one snapshot frees nothing.  The inode
+    generation is read with FS_IOC_GETVERSION: it is fixed at inode creation and
+    preserved by snapshots and renames, while a reused inode number gets a new
+    generation.  When no generation is available, fall back to the path-bearing
+    identity.
 
     A 64-snapshot `/home` produces tens of millions of rows, so the rows
     themselves cannot be held in memory: only the 64-bit `hash` of the identity
@@ -1008,14 +1584,16 @@ class ExclusiveKeys:
 
     @staticmethod
     def _identity(row):
-        return hash((row[0], row[3], row[4], row[5]))
+        if len(row) > 6 and row[6]:
+            return hash((row[3], row[6], row[4], row[5]))
+        return hash((row[0], row[3], row[4], row[5], 0))
 
     def add(self, rows):
         seen, shared = self._seen, self._shared
         for row in rows:
             if row[1]:  # directories carry no data and never share an identity
                 continue
-            key = hash((row[0], row[3], row[4], row[5]))
+            key = self._identity(row)
             if key in seen:
                 shared.add(key)
             else:
@@ -1081,22 +1659,29 @@ def build_trie(rows, freed) -> dict:
 
 
 def write_report(
-    out, snapshot_dir: str, rows_iter, freed, scope, expected: int
+    out, snapshot_dir: str, rows_iter, freed, scope, expected_ids
 ) -> None:
     """Stream the ncdu document gdu imports, one snapshot at a time.
 
     `rows_iter` yields `(snapshot_id, rows)`; each snapshot's rows are released
     before the next is read, so peak memory is one snapshot's worth of rows no
-    matter how many snapshots or rows there are in total.
+    matter how many snapshots or rows there are in total.  Every expected
+    snapshot id must be seen exactly once.
     """
+    expected = set(expected_ids)
+    seen = set()
     out.write('[1,2,{"progname":"snapps","progver":')
     _write_json_string(out, VERSION)
     out.write(',"timestamp":%d},[{"name":' % int(time.time()))
     _write_json_string(out, snapshot_dir)
     out.write("}")
-    written = 0
     for snapshot_id, rows in rows_iter:
-        written += 1
+        if snapshot_id not in expected or snapshot_id in seen:
+            raise SnappsError(
+                f"cache has an unexpected or duplicate snapshot {snapshot_id!r}; "
+                "rerun with --no-cache"
+            )
+        seen.add(snapshot_id)
         if scope is not None:
             prefix = scope + "/"
             rows = [row for row in rows if row[0] == scope or row[0].startswith(prefix)]
@@ -1108,12 +1693,12 @@ def write_report(
             continue
         out.write(",")
         _write_dir(out, snapshot_id, build_trie(rows, freed))
-    out.write("]]\n")
-    if written != expected:
+    if seen != expected:
         raise SnappsError(
-            f"only {written} of {expected} snapshots are available in the cache; "
-            "rerun with --no-cache"
+            f"only {len(seen)} of {len(expected)} snapshots are available in the "
+            "cache; rerun with --no-cache"
         )
+    out.write("]]\n")
 
 
 class _Heartbeat(threading.Thread):
@@ -1176,8 +1761,110 @@ class _Heartbeat(threading.Thread):
 
 
 def cache_path(snapshot_dir: str) -> str:
-    digest = hashlib.sha256(os.fsencode(os.path.abspath(snapshot_dir))).hexdigest()
-    return os.path.join(CACHE_DIR, digest + ".jsonl")
+    return os.path.join(CACHE_DIR, _path_digest(snapshot_dir) + ".jsonl")
+
+
+def _process_start_time(pid: int):
+    try:
+        with open(f"/proc/{pid}/stat", "r", errors="replace") as handle:
+            data = handle.read()
+    except OSError:
+        return None
+    end = data.rfind(")")
+    if end < 0:
+        return None
+    fields = data[end + 1 :].split()
+    if len(fields) <= 19:
+        return None
+    return fields[19]
+
+
+def _report_path_is_open(path: str) -> bool:
+    target = os.path.realpath(path)
+    try:
+        pids = os.listdir("/proc")
+    except OSError:
+        return True
+    for entry in pids:
+        if not entry.isdigit():
+            continue
+        fd_dir = f"/proc/{entry}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                link = os.readlink(f"{fd_dir}/{fd}")
+            except OSError:
+                continue
+            if link == target or link.startswith(target + " "):
+                return True
+    return False
+
+
+def _cleanup_stale_reports() -> None:
+    """Remove report files left by dead or recycled-PID processes."""
+    if os.path.islink(CACHE_DIR) or not os.path.isdir(CACHE_DIR):
+        return
+    current_start = _process_start_time(os.getpid())
+    if current_start is None:
+        return
+    try:
+        entries = os.listdir(CACHE_DIR)
+    except OSError:
+        return
+    for name in entries:
+        if not (name.startswith("snapps-report-") and name.endswith(".json")):
+            continue
+        parts = name.split("-")
+        try:
+            pid = int(parts[2])
+        except (IndexError, ValueError):
+            continue
+        if pid <= 0:
+            continue
+        recorded_start = (
+            parts[3] if len(parts) >= 5 and parts[3].isdigit() else None
+        )
+        path = os.path.join(CACHE_DIR, name)
+        actual_start = _process_start_time(pid)
+        if actual_start is not None and recorded_start == actual_start:
+            if pid == os.getpid() and recorded_start == current_start:
+                if not _report_path_is_open(path):
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+            continue
+        if actual_start is None and os.path.exists(f"/proc/{pid}"):
+            continue
+        if not _report_path_is_open(path):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
+def _ensure_cache_dir() -> None:
+    try:
+        os.makedirs(CACHE_DIR, mode=0o700, exist_ok=True)
+        st = os.lstat(CACHE_DIR)
+    except OSError as error:
+        raise SnappsError(
+            f"cannot prepare cache directory {CACHE_DIR}: {error.strerror}"
+        ) from None
+    if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+        raise SnappsError(f"{CACHE_DIR} is not a real directory")
+    if st.st_uid != os.geteuid():
+        raise SnappsError(f"{CACHE_DIR} is not owned by this user")
+    if stat.S_IMODE(st.st_mode) & 0o077:
+        try:
+            os.chmod(CACHE_DIR, 0o700)
+        except OSError as error:
+            raise SnappsError(
+                f"cannot make {CACHE_DIR} owner-only: {error.strerror}"
+            ) from None
 
 
 class CacheWriter:
@@ -1190,17 +1877,23 @@ class CacheWriter:
     """
 
     def __init__(
-        self, snapshot_dir: str, live_gen, snapshots, keep_cache: bool, mode: str
+        self,
+        snapshot_dir: str,
+        live_gen,
+        snapshots,
+        keep_cache: bool,
+        mode: str,
+        fs_gen=None,
     ):
         self._mode = mode
         self._final = cache_path(snapshot_dir)
         self._spill = self._final + ".spill"
         self._keep_cache = keep_cache
         self._handle = None
+        _ensure_cache_dir()
         try:
             # Owner-only: the rows are snapshot paths, which are not necessarily
             # readable by other users.
-            os.makedirs(CACHE_DIR, mode=0o700, exist_ok=True)
             handle, tmp = tempfile.mkstemp(prefix="snapps-cache-", dir=CACHE_DIR)
             # "w+" so the report can be streamed back out of the same descriptor
             # even if the file is unlinked underneath us.
@@ -1210,35 +1903,78 @@ class CacheWriter:
             raise SnappsError(
                 f"cannot create a spill file in {CACHE_DIR}: {error.strerror}"
             ) from None
-        header = {
+        self._cache_id = uuid.uuid4().hex
+        self._offsets = {}
+        self._index_meta = {
             "schema": CACHE_SCHEMA,
+            "cache_id": self._cache_id,
             "live_gen": live_gen,
             "mode": self._mode,
+            "fs_gen": fs_gen,
             "snapshots": {snap.id: snap.gen for snap in snapshots},
         }
-        self._write(header)
+        header = dict(self._index_meta)
+        try:
+            self._write(header)
+        except BaseException:
+            self.discard()
+            raise
 
     def _write(self, record: dict) -> None:
         try:
             json.dump(record, self._handle, separators=(",", ":"))
             self._handle.write("\n")
-        except OSError as error:
+        except (OSError, TypeError, ValueError) as error:
             # The rows only exist in this file, so losing them mid-run would mean
             # reporting a snapshot from a partial row set.
             raise SnappsError(
-                f"cannot write to the spill file in {CACHE_DIR}: {error.strerror}"
+                f"cannot write to the spill file in {CACHE_DIR}: {error}"
             ) from None
 
     def write(self, snapshot_id: str, rows) -> None:
+        self._offsets[snapshot_id] = self._handle.tell()
         self._write({"id": snapshot_id, "entries": rows})
+
+    @property
+    def offsets(self) -> dict:
+        return dict(self._offsets)
 
     @property
     def spill_path(self) -> str:
         """Where the rows currently live (a throwaway file with --no-cache)."""
         return self._spill
 
+    def _publish_index(self, size: int) -> None:
+        index_path = self._final + ".idx"
+        payload = dict(self._index_meta)
+        payload["size"] = size
+        payload["offsets"] = self._offsets
+        tmp = None
+        try:
+            fd, tmp = tempfile.mkstemp(prefix="snapps-index-", dir=CACHE_DIR)
+            with os.fdopen(fd, "w") as handle:
+                json.dump(payload, handle, separators=(",", ":"))
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, index_path)
+        except (OSError, TypeError, ValueError) as error:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            try:
+                os.unlink(index_path)
+            except OSError:
+                pass
+            _progress(
+                f"warning: cannot publish cache index {index_path}: {error}; "
+                "the next run will report records in completion order"
+            )
+
     def keep(self):
-        """Flush, publish the spill (best effort) and return a readable handle.
+        """Flush, fsync, publish (best effort) and return a readable handle.
 
         Reading back through the open descriptor rather than by path means the
         report survives somebody removing the cache directory mid-run (a
@@ -1246,12 +1982,30 @@ class CacheWriter:
         either way.  With `--no-cache` the spill is a throwaway file that
         `view_main` removes once the report is written.
         """
-        flush_and_seek(self._handle)
+        try:
+            self._handle.flush()
+            os.fsync(self._handle.fileno())
+            self._handle.seek(0)
+        except OSError as error:
+            self.discard()
+            raise SnappsError(
+                f"cannot finish the spill file in {CACHE_DIR}: {error.strerror}"
+            ) from None
         if self._keep_cache:
             try:
                 os.replace(self._spill, self._final)
-            except OSError:
-                pass
+            except OSError as error:
+                _progress(
+                    f"warning: cannot publish cache {self._final}: "
+                    f"{error.strerror}; this run is still using the spill file"
+                )
+            else:
+                try:
+                    size = os.fstat(self._handle.fileno()).st_size
+                except OSError:
+                    size = None
+                if size is not None:
+                    self._publish_index(size)
         return self._handle
 
     def discard(self) -> None:
@@ -1273,7 +2027,7 @@ def flush_and_seek(handle) -> None:
     handle.seek(0)
 
 
-def open_cache(snapshot_dir: str, live_gen: int, snapshots, mode: str):
+def open_cache(snapshot_dir: str, live_gen: int, snapshots, mode: str, fs_gen=None):
     """The cache path when its header still applies, otherwise None.
 
     `live_gen` is the generation the live subvolume must have for the cached
@@ -1283,9 +2037,11 @@ def open_cache(snapshot_dir: str, live_gen: int, snapshots, mode: str):
     generation was 27-29 while live sat at 23, and creating the reference does
     not move live at all).
     """
+    _ensure_cache_dir()
     path = cache_path(snapshot_dir)
     try:
-        with open(path, "r") as handle:
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r") as handle:
             header = json.loads(handle.readline())
     except (OSError, ValueError):
         return None
@@ -1296,6 +2052,11 @@ def open_cache(snapshot_dir: str, live_gen: int, snapshots, mode: str):
     if header.get("mode") != mode:
         # st_blocks, extent sizes and refcount-filtered bytes are not
         # interchangeable.
+        return None
+    if mode == "refs":
+        # Global refcounts can change whenever any subvolume commits and our
+        # own temporary reference changes the global generation too.  Never
+        # replay refcount rows from an earlier run.
         return None
     cached = header.get("snapshots")
     if not isinstance(cached, dict):
@@ -1310,41 +2071,166 @@ def open_cache(snapshot_dir: str, live_gen: int, snapshots, mode: str):
     return path
 
 
-def iter_cached_rows(source):
+def load_index(cache_file: str, live_gen, snapshots, mode: str, fs_gen=None):
+    """Validated record offsets sidecar, or None when unavailable/stale."""
+    path = cache_file + ".idx"
+    try:
+        cache_fd = os.open(
+            cache_file, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW
+        )
+        with os.fdopen(cache_fd, "r") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            header = json.loads(handle.readline())
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        with os.fdopen(fd, "r") as handle:
+            index = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    expected_snapshots = {snap.id: snap.gen for snap in snapshots}
+    common_ok = (
+        isinstance(header, dict)
+        and isinstance(index, dict)
+        and header.get("schema") == CACHE_SCHEMA
+        and index.get("schema") == CACHE_SCHEMA
+        and header.get("live_gen") == live_gen
+        and index.get("live_gen") == live_gen
+        and header.get("mode") == mode
+        and index.get("mode") == mode
+        and header.get("fs_gen") == fs_gen
+        and index.get("fs_gen") == fs_gen
+        and header.get("snapshots") == expected_snapshots
+        and index.get("snapshots") == expected_snapshots
+    )
+    if not common_ok:
+        return None
+    cache_id = header.get("cache_id")
+    if (
+        not isinstance(cache_id, str)
+        or not cache_id
+        or index.get("cache_id") != cache_id
+    ):
+        return None
+    if index.get("size") != size:
+        return None
+    offsets = index.get("offsets")
+    if not isinstance(offsets, dict) or set(offsets) != {
+        snap.id for snap in snapshots
+    }:
+        return None
+    for value in offsets.values():
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            return None
+    return offsets
+
+
+def _decode_row_record(record, label: str):
+    if not isinstance(record, dict) or not isinstance(record.get("entries"), list):
+        raise SnappsError(f"cache is corrupt: {label}")
+    snapshot_id = record.get("id")
+    if not isinstance(snapshot_id, str) or not _is_snapshot_name(snapshot_id):
+        raise SnappsError(f"cache is corrupt: {label}")
+    rows = []
+    for row in record["entries"]:
+        if not _valid_cached_row(row):
+            raise SnappsError(f"cache is corrupt: {label}")
+        rows.append(tuple(row))
+    return snapshot_id, rows
+
+
+def iter_cached_rows(source, order=None, offsets=None):
     """Yield `(snapshot_id, rows)` per record, one snapshot in memory at a time.
 
-    `source` is a path or an already-open handle; a handle is rewound and left
-    open for the caller, which is what keeps the report working when the cache
-    file is deleted underneath a running process.
+    `source` is a path or an already-open handle; a handle is left open for the
+    caller. With `order`/`offsets`, records are read in that order using the
+    validated sidecar index instead of completion order.
     """
+    ordered = order is not None and offsets is not None
     if hasattr(source, "read"):
-        flush_and_seek(source)
+        if not ordered:
+            flush_and_seek(source)
         handle, owned, label = source, False, getattr(source, "name", "<handle>")
     else:
         try:
-            handle, owned = open(source, "r"), True
+            fd = os.open(source, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+            handle, owned = os.fdopen(fd, "r"), True
         except OSError as error:
             raise SnappsError(
                 f"cannot read the row store {source}: {error.strerror}"
             ) from None
         label = source
     try:
-        handle.readline()  # header, already validated by open_cache()
-        for line in handle:
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                raise SnappsError(f"cache is corrupt: {label}") from None
-            if not isinstance(record, dict) or not isinstance(
-                record.get("entries"), list
-            ):
-                raise SnappsError(f"cache is corrupt: {label}")
-            yield record.get("id"), [tuple(row) for row in record["entries"]]
+        if ordered:
+            for snapshot_id in order:
+                position = offsets.get(snapshot_id)
+                if (
+                    not isinstance(position, int)
+                    or isinstance(position, bool)
+                    or position < 0
+                ):
+                    raise SnappsError(f"cache index is corrupt: {label}")
+                try:
+                    handle.seek(position)
+                    line = handle.readline()
+                    record = json.loads(line)
+                except (OSError, ValueError):
+                    raise SnappsError(f"cache is corrupt: {label}") from None
+                got_id, rows = _decode_row_record(record, label)
+                if got_id != snapshot_id:
+                    raise SnappsError(f"cache index does not match {label}")
+                yield got_id, rows
+        else:
+            handle.readline()  # header, already validated by open_cache()
+            for line in handle:
+                if not line.strip():
+                    continue
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    raise SnappsError(f"cache is corrupt: {label}") from None
+                yield _decode_row_record(record, label)
     finally:
         if owned:
             handle.close()
+
+
+def _valid_cached_row(row) -> bool:
+    if not isinstance(row, (list, tuple)) or len(row) != 7:
+        return False
+    path, is_dir, blocks, ino, size, mtime_ns, generation = row
+    if (
+        not isinstance(path, str)
+        or not path
+        or path.startswith("/")
+        or not isinstance(is_dir, bool)
+    ):
+        return False
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in parts) or is_ref_name(parts[0]):
+        return False
+    numbers = (blocks, ino, size, mtime_ns, generation)
+    if not all(isinstance(value, int) and not isinstance(value, bool) for value in numbers):
+        return False
+    return blocks >= 0 and ino >= 0 and size >= 0 and generation >= 0
+
+
+def validate_row_store(source, expected_ids, order=None, offsets=None) -> None:
+    """Validate cache records/ids before any human-visible output."""
+    expected = set(expected_ids)
+    seen = set()
+    for snapshot_id, _rows in iter_cached_rows(source, order, offsets):
+        if snapshot_id not in expected or snapshot_id in seen:
+            raise SnappsError(
+                f"cache has an unexpected or duplicate snapshot {snapshot_id!r}; "
+                "rerun with --no-cache"
+            )
+        seen.add(snapshot_id)
+    if seen != expected:
+        raise SnappsError(
+            f"only {len(seen)} of {len(expected)} snapshots are available in the "
+            "cache; rerun with --no-cache"
+        )
+    if hasattr(source, "seek"):
+        flush_and_seek(source)
 
 
 # --------------------------------------------------------------------------
@@ -1358,16 +2244,26 @@ def _progress(message: str) -> None:
 
 def _diff_one(ref: str, snap, progress, mode: str) -> list:
     """Paths this snapshot holds that the reference does not, with their facts."""
-    paths, shared, cloned = diff_paths(
-        ref, snap.root, os.path.basename(snap.root), progress
-    )
-    if mode == "refs":
-        # Refcounts answer sharing directly, so the link and clone hints the
-        # stream provided are not needed.
-        return exact_entries(snap.root, paths, progress)
-    return stat_entries(
-        snap.root, paths, frozenset(shared), cloned, progress, sizes=mode == "sizes"
-    )
+    try:
+        paths, shared, cloned = diff_paths(
+            ref, snap.root, os.path.basename(snap.root), progress
+        )
+        if mode == "refs":
+            # Refcounts answer sharing directly, so the link and clone hints the
+            # stream provided are not needed.
+            return exact_entries(snap.root, paths, progress)
+        return stat_entries(
+            snap.root,
+            paths,
+            frozenset(shared),
+            cloned,
+            progress,
+            sizes=mode == "sizes",
+        )
+    except OSError as error:
+        raise SnappsError(
+            f"cannot inspect snapshot {snap.root}: {error.strerror}"
+        ) from None
 
 
 def collect(snapshots, ref: str, jobs: int, on_snapshot, mode: str) -> None:
@@ -1380,22 +2276,390 @@ def collect(snapshots, ref: str, jobs: int, on_snapshot, mode: str) -> None:
     total = len(snapshots)
     heartbeat = _Heartbeat(total)
     heartbeat.start()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
     try:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-            futures = {
-                pool.submit(_diff_one, ref, snap, heartbeat, mode): snap
-                for snap in snapshots
-            }
-            for done, future in enumerate(
-                concurrent.futures.as_completed(futures), start=1
-            ):
-                snap = futures[future]
-                rows = future.result()
-                heartbeat.progress(done)
-                on_snapshot(snap, rows, done, total)
-                del rows
+        futures = {
+            pool.submit(_diff_one, ref, snap, heartbeat, mode): snap
+            for snap in snapshots
+        }
+        for done, future in enumerate(
+            concurrent.futures.as_completed(futures), start=1
+        ):
+            snap = futures[future]
+            rows = future.result()
+            heartbeat.progress(done)
+            on_snapshot(snap, rows, done, total)
+            del rows
+    except BaseException:
+        # A signal or a worker error must stop every active btrfs pipeline
+        # before the executor waits for its worker threads.
+        _kill_active_children()
+        raise
     finally:
         heartbeat.stop()
+        heartbeat.join(timeout=5)
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
+def _job_count(value: str) -> int:
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("--jobs must be an integer") from None
+    if count < 0:
+        raise argparse.ArgumentTypeError("--jobs must be >= 0")
+    return count
+
+
+def _open_text_nofollow(path: str):
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    return os.fdopen(fd, "r")
+
+
+def _view_locked(args, snapshot_dir, live, scope, snapshots):
+    if args.fast:
+        mode = "blocks"
+    elif args.extent_refs:
+        mode = "refs"
+    else:
+        mode = "sizes"
+    if mode != "blocks" and not extent_support(live):
+        if mode == "refs":
+            raise SnappsError(
+                "--extent-refs requires working btrfs extent ioctls "
+                "(run as root on btrfs); refusing to fall back to approximate "
+                "sizes"
+            )
+        _progress(
+            "extent ioctls unavailable (they need root on btrfs); falling back to "
+            "st_blocks, which ignores compression"
+        )
+        mode = "blocks"
+    _progress(
+        {
+            "sizes": "sizing entries from their own extents (compression-exact; "
+            "sharing by inode/link/clone)",
+            "blocks": "sizing entries with st_blocks (--fast; sharing by "
+            "inode/link/clone)",
+            "refs": "sizing entries from their extents and resolving global "
+            "refcounts (--extent-refs: exact sharing, walks the extent tree)",
+        }[mode]
+    )
+
+    live_gen = subvolume_generation(live)
+    _ensure_cache_dir()
+    _cleanup_stale_reports()
+    fs_gen = None
+    if mode == "refs":
+        # A long-lived process can call _view_locked more than once in tests;
+        # refcounts belong to this run and this filesystem generation only.
+        with _ref_lock:
+            _ref_cache.clear()
+    exclusive = ExclusiveKeys()
+    if args.jobs > 0:
+        jobs = args.jobs
+    else:
+        # One snapshot per worker: the kernel side runs in the btrfs
+        # send/receive processes and the extent ioctls release the GIL, so
+        # these really do overlap.
+        jobs = min(8, os.cpu_count() or 4)
+
+    cached = None
+    if not args.no_cache and mode != "refs":
+        cached = open_cache(snapshot_dir, live_gen, snapshots, mode)
+        if cached:
+            _progress(f"using the cache in {CACHE_DIR} (--no-cache recomputes)")
+
+    expected_ids = {snap.id for snap in snapshots}
+    ref = None
+    writer = None
+    rows_handle = None
+    try:
+        if cached is None:
+            ref = ref_path(snapshot_dir)
+            cache_note = (
+                "this takes minutes and is cached for the next run"
+                if mode != "refs"
+                else "this takes minutes; refcount rows are not cached across runs"
+            )
+            _progress(
+                f"diffing {len(snapshots)} snapshot(s) against {ref}: one btrfs "
+                f"send and one stat pass over the subvolume per snapshot, {jobs} "
+                f"at a time; {cache_note}"
+            )
+            create_ref(ref, live)
+            try:
+                if mode == "refs":
+                    # The temporary reference itself moves the global
+                    # generation, so baseline it only after create_ref().
+                    fs_gen = filesystem_generation(live)
+                    if fs_gen is None:
+                        raise SnappsError(
+                            "--extent-refs requires the global btrfs generation "
+                            "(/sys/fs/btrfs/<uuid>/generation) to detect "
+                            "concurrent filesystem writes; use --fast for an "
+                            "approximate result"
+                        )
+                writer = CacheWriter(
+                    snapshot_dir,
+                    live_gen,
+                    snapshots,
+                    not args.no_cache and mode != "refs",
+                    mode,
+                    fs_gen=fs_gen,
+                )
+
+                def on_snapshot(snap, rows, done, total):
+                    if mode != "refs":
+                        # "refs" rows already carry their own sharing decision.
+                        exclusive.add(rows)
+                    writer.write(snap.id, rows)
+                    _progress(
+                        f"[{done}/{total}] snapshot {snap.id}: {len(rows)} "
+                        f"differing entr{'y' if len(rows) == 1 else 'ies'}"
+                    )
+
+                collect(snapshots, ref, jobs, on_snapshot, mode)
+                if mode == "refs" and fs_gen is not None:
+                    if filesystem_generation(live) != fs_gen:
+                        raise SnappsError(
+                            "btrfs filesystem generation changed during the "
+                            "--extent-refs scan; rerun when the filesystem is quiet"
+                        )
+            except BaseException:
+                if writer is not None:
+                    writer.discard()
+                raise
+            finally:
+                ref_ok = remove_ref(ref)
+            if not ref_ok:
+                raise SnappsError(f"could not remove reference snapshot {ref}")
+            rows_handle = writer.keep()
+        else:
+            try:
+                rows_handle = _open_text_nofollow(cached)
+            except OSError as error:
+                raise SnappsError(
+                    f"cannot read the cache {cached}: {error.strerror}"
+                ) from None
+
+        ordered_ids = sorted(expected_ids, key=snapshot_sort_key)
+        offsets = None
+        if cached is None:
+            offsets = writer.offsets
+        else:
+            offsets = load_index(cached, live_gen, snapshots, mode, fs_gen)
+
+        # In `st_blocks` mode the rows on disk carry no cross-snapshot
+        # exclusivity decision, so a cache hit has to be scanned once to rebuild
+        # it before the report is written.  Exact rows need nothing.
+        if cached is not None and mode != "refs":
+            for _snapshot_id, rows in iter_cached_rows(
+                rows_handle, ordered_ids, offsets
+            ):
+                exclusive.add(rows)
+                del rows
+
+        freed = (lambda row: row[2]) if mode == "refs" else exclusive.blocks_of
+
+        if args.dump:
+            if cached is not None:
+                validate_row_store(
+                    rows_handle,
+                    expected_ids,
+                    ordered_ids,
+                    offsets,
+                )
+            try:
+                write_report(
+                    sys.stdout,
+                    snapshot_dir,
+                    iter_cached_rows(rows_handle, ordered_ids, offsets),
+                    freed,
+                    scope,
+                    expected_ids,
+                )
+                sys.stdout.flush()
+            except BrokenPipeError:
+                # `snapps --dump DIR | head` and friends: redirect the
+                # interpreter's final flush to /dev/null so it does not print a
+                # broken-pipe traceback on shutdown.
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, sys.stdout.fileno())
+                os.close(devnull)
+                return 1
+            return 0
+
+        try:
+            _ensure_cache_dir()
+            start_time = _process_start_time(os.getpid()) or "0"
+            handle, path = tempfile.mkstemp(
+                prefix=f"snapps-report-{os.getpid()}-{start_time}-",
+                suffix=".json",
+                dir=CACHE_DIR,
+            )
+        except OSError as error:
+            raise SnappsError(
+                f"cannot create a report file in {CACHE_DIR}: {error.strerror}"
+            ) from None
+        try:
+            with os.fdopen(handle, "w") as stream:
+                write_report(
+                    stream,
+                    snapshot_dir,
+                    iter_cached_rows(rows_handle, ordered_ids, offsets),
+                    freed,
+                    scope,
+                    expected_ids,
+                )
+        except BaseException:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            raise
+        return path
+    finally:
+        if rows_handle is not None:
+            try:
+                rows_handle.close()
+            except OSError:
+                pass
+        elif writer is not None:
+            writer.discard()
+        if writer is not None:
+            try:
+                os.unlink(writer.spill_path)
+            except OSError:
+                pass
+        # Any reference we created belongs to this snapshot directory's
+        # lock. Clean it here if create_ref() or the inner cleanup failed;
+        # never register it for atexit cleanup outside SnapshotLock.
+        if ref is not None and _active_ref[0] == ref:
+            remove_ref(ref)
+
+
+class _SpawnedProcess:
+    def __init__(self, pid: int):
+        self.pid = pid
+        self.returncode = None
+
+    def poll(self):
+        if self.returncode is not None:
+            return self.returncode
+        try:
+            pid, status = os.waitpid(self.pid, os.WNOHANG)
+        except ChildProcessError:
+            self.returncode = -1
+            return self.returncode
+        except OSError:
+            return None
+        if pid == 0:
+            return None
+        self.returncode = self._status(status)
+        return self.returncode
+
+    @staticmethod
+    def _status(status: int) -> int:
+        if os.WIFEXITED(status):
+            return os.WEXITSTATUS(status)
+        if os.WIFSIGNALED(status):
+            return -os.WTERMSIG(status)
+        return -1
+
+    def wait(self, timeout=None):
+        if self.returncode is not None:
+            return self.returncode
+        if timeout is None:
+            try:
+                _pid, status = os.waitpid(self.pid, 0)
+            except ChildProcessError:
+                self.returncode = -1
+                return self.returncode
+            self.returncode = self._status(status)
+            return self.returncode
+        deadline = time.monotonic() + timeout
+        while True:
+            result = self.poll()
+            if result is not None:
+                return result
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(GDU, timeout)
+            time.sleep(0.05)
+
+    def kill(self):
+        try:
+            os.kill(self.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def _spawn_gdu(path: str):
+    pid = os.posix_spawnp(
+        GDU,
+        [
+            GDU,
+            "-f",
+            path,
+            "--no-delete",
+            "--no-view-file",
+            "--no-spawn-shell",
+        ],
+        os.environ,
+        setsigmask=(),
+    )
+    return _SpawnedProcess(pid)
+
+
+def _run_gdu(path: str) -> int:
+    process = None
+    blocked_mask = None
+    block_signals = (
+        hasattr(signal, "pthread_sigmask")
+        and threading.current_thread() is threading.main_thread()
+    )
+    try:
+        with _SignalGuard():
+            try:
+                if block_signals:
+                    blocked_mask = signal.pthread_sigmask(
+                        signal.SIG_BLOCK, _SignalGuard.SIGNALS
+                    )
+                try:
+                    process = _spawn_gdu(path)
+                except FileNotFoundError:
+                    print(f"snapps: {GDU} not found in PATH", file=sys.stderr)
+                    return 1
+                except OSError as error:
+                    print(
+                        f"snapps: cannot start {GDU}: {error.strerror}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                except subprocess.SubprocessError as error:
+                    print(
+                        f"snapps: cannot start {GDU}: {error}",
+                        file=sys.stderr,
+                    )
+                    return 1
+                with _children_lock:
+                    _active_children.add(process)
+            finally:
+                if blocked_mask is not None:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, blocked_mask)
+                    blocked_mask = None
+            status = process.wait()
+            return 128 - status if status < 0 else status
+    except BaseException:
+        if blocked_mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked_mask)
+        if process is not None:
+            _terminate_children((process,))
+        raise
+    finally:
+        if process is not None:
+            with _children_lock:
+                _active_children.discard(process)
 
 
 def view_main(argv) -> int:
@@ -1426,19 +2690,20 @@ def view_main(argv) -> int:
     )
     parser.add_argument(
         "--jobs",
-        type=int,
+        type=_job_count,
         default=0,
         metavar="N",
         help="snapshots to diff at a time (default: 8, or the CPU count if "
         "lower); each one runs a btrfs send/receive pipeline and a stat pass",
     )
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--fast",
         action="store_true",
-        help="size entries by st_blocks instead of their extents (compression "
-        "is then ignored)",
+        help="size entries by st_blocks instead of their extents; no extent "
+        "or inode-generation ioctls are issued",
     )
-    parser.add_argument(
+    modes.add_argument(
         "--extent-refs",
         action="store_true",
         help="also read the global refcount of every extent, so partial "
@@ -1454,7 +2719,7 @@ def view_main(argv) -> int:
 
     try:
         _check_euid()
-        snapshot_dir = os.path.abspath(args.snapshot_dir)
+        snapshot_dir = os.path.realpath(os.path.abspath(args.snapshot_dir))
         if not os.path.isdir(snapshot_dir):
             raise SnappsError(f"not a directory: {snapshot_dir}")
         live = os.path.dirname(snapshot_dir)
@@ -1472,170 +2737,48 @@ def view_main(argv) -> int:
                 scope = snapshot_relative_path(args.path)[1:]
             except ValueError as error:
                 raise SnappsError(str(error)) from None
-        snapshots = load_snapshots(snapshot_dir)
-        if not snapshots:
-            raise SnappsError(f"no snapshots in {snapshot_dir}")
     except SnappsError as error:
         print(f"snapps: {error}", file=sys.stderr)
         return 1
 
-    # One mode for the whole run: the three ways of sizing an entry are not
-    # interchangeable, so a snapshot must never be sized one way and the next
-    # another.  "sizes" is extent-exact and cheap; "blocks" needs no ioctls at
-    # all; "refs" additionally resolves global sharing, at extent-tree cost.
-    if args.fast:
-        mode = "blocks"
-    elif args.extent_refs:
-        mode = "refs"
-    else:
-        mode = "sizes"
-    if mode != "blocks" and not extent_support(live):
-        _progress(
-            "extent ioctls unavailable (they need root on btrfs); falling back to "
-            "st_blocks, which ignores compression"
-        )
-        mode = "blocks"
-    _progress(
-        {
-            "sizes": "sizing entries from their own extents (compression-exact)",
-            "blocks": "sizing entries with st_blocks (--fast)",
-            "refs": "sizing entries from their extents and resolving global "
-            "refcounts (--extent-refs: exact sharing, walks the extent tree)",
-        }[mode]
-    )
-
-    live_gen = subvolume_generation(live)
-    exclusive = ExclusiveKeys()
-    if args.jobs > 0:
-        jobs = args.jobs
-    else:
-        # One snapshot per worker: the kernel side runs in the btrfs
-        # send/receive processes and the extent ioctls release the GIL, so
-        # these really do overlap.
-        jobs = min(8, os.cpu_count() or 4)
-
-    cached = None
-    if not args.no_cache:
-        cached = open_cache(snapshot_dir, live_gen, snapshots, mode)
-        if cached:
-            _progress(f"using the cache in {CACHE_DIR} (--no-cache recomputes)")
-
-    if cached is None:
-        ref = ref_path(snapshot_dir)
-        _progress(
-            f"diffing {len(snapshots)} snapshot(s) against {ref}: one btrfs send "
-            f"and one stat pass over the subvolume per snapshot, {jobs} at a time; "
-            "this takes minutes and is cached for the next run"
-        )
-        create_ref(ref, live)
-        writer = CacheWriter(
-            snapshot_dir, live_gen, snapshots, not args.no_cache, mode
-        )
-        try:
-
-            def on_snapshot(snap, rows, done, total):
-                if mode != "refs":
-                    # "refs" rows already carry their own sharing decision.
-                    exclusive.add(rows)
-                writer.write(snap.id, rows)
-                _progress(
-                    f"[{done}/{total}] snapshot {snap.id}: {len(rows)} differing "
-                    f"entr{'y' if len(rows) == 1 else 'ies'}"
-                )
-
-            collect(snapshots, ref, jobs, on_snapshot, mode)
-        except BaseException:
-            writer.discard()
-            raise
-        finally:
-            remove_ref(ref)
-        rows_handle = writer.keep()
-    else:
-        # Opened once and kept open, so the report still works if the cache
-        # file disappears while the run is in progress.
-        try:
-            rows_handle = open(cached, "r")
-        except OSError as error:
-            print(
-                f"snapps: cannot read the cache {cached}: {error.strerror}",
-                file=sys.stderr,
-            )
-            return 1
-
-    # In `st_blocks` mode the rows on disk carry no cross-snapshot exclusivity
-    # decision, so a cache hit has to be scanned once to rebuild it before the
-    # report is written.  Exact rows need nothing.
-    if cached is not None and mode != "refs":
-        for _snapshot_id, rows in iter_cached_rows(rows_handle):
-            exclusive.add(rows)
-            del rows
-
-    freed = (lambda row: row[2]) if mode == "refs" else exclusive.blocks_of
-
     try:
-        if args.dump:
-            try:
-                write_report(
-                    sys.stdout,
-                    snapshot_dir,
-                    iter_cached_rows(rows_handle),
-                    freed,
-                    scope,
-                    len(snapshots),
+        with _SignalGuard():
+            with SnapshotLock(snapshot_dir):
+                snapshots = load_snapshots(snapshot_dir)
+                if not snapshots:
+                    raise SnappsError(f"no snapshots in {snapshot_dir}")
+                result = _view_locked(
+                    args, snapshot_dir, live, scope, snapshots
                 )
-                sys.stdout.flush()
-            except BrokenPipeError:
-                # `snapps --dump DIR | head` and friends: redirect the
-                # interpreter's final flush to /dev/null so it does not print a
-                # broken-pipe traceback on shutdown.
-                devnull = os.open(os.devnull, os.O_WRONLY)
-                os.dup2(devnull, sys.stdout.fileno())
-                os.close(devnull)
-                return 1
-            return 0
+            if isinstance(result, int):
+                return result
+            path = result
+            try:
+                return _run_gdu(path)
+            finally:
+                try:
+                    os.unlink(path)
+                except OSError as error:
+                    _progress(
+                        f"warning: cannot remove report file {path}: "
+                        f"{error.strerror}"
+                    )
+    except SnappsError as error:
+        print(f"snapps: {error}", file=sys.stderr)
+        return 1
 
+
+def _invalidate_cache(snapshot_dir: str) -> None:
+    path = cache_path(snapshot_dir)
+    for candidate in (path, path + ".idx"):
         try:
-            handle, path = tempfile.mkstemp(prefix="snapps-", suffix=".json")
+            os.unlink(candidate)
+        except FileNotFoundError:
+            pass
         except OSError as error:
-            print(
-                f"snapps: cannot create a temporary file: {error.strerror}",
-                file=sys.stderr,
-            )
-            return 1
-        try:
-            with os.fdopen(handle, "w") as stream:
-                write_report(
-                    stream,
-                    snapshot_dir,
-                    iter_cached_rows(rows_handle),
-                    freed,
-                    scope,
-                    len(snapshots),
-                )
-            try:
-                return subprocess.run(
-                    [
-                        GDU,
-                        "-f",
-                        path,
-                        "--no-delete",
-                        "--no-view-file",
-                        "--no-spawn-shell",
-                    ]
-                ).returncode
-            except FileNotFoundError:
-                print(f"snapps: {GDU} not found in PATH", file=sys.stderr)
-                return 1
-        finally:
-            os.unlink(path)
-    finally:
-        rows_handle.close()
-        if args.no_cache:
-            # --no-cache borrows the cache directory for a throwaway spill only.
-            try:
-                os.unlink(writer.spill_path)
-            except OSError:
-                pass
+            raise SnappsError(
+                f"cannot invalidate cache {candidate}: {error.strerror}"
+            ) from None
 
 
 def rm_main(argv) -> int:
@@ -1654,6 +2797,12 @@ def rm_main(argv) -> int:
         metavar="PATH",
         help="absolute path to remove, relative to each snapshot root",
     )
+    parser.add_argument(
+        "--force-writable",
+        action="store_true",
+        help="allow modifying a writable snapshot root (for recovering an "
+        "interrupted rm); the root is restored read-only afterwards",
+    )
     args = parser.parse_args(argv)
 
     if os.geteuid() != 0:
@@ -1666,63 +2815,163 @@ def rm_main(argv) -> int:
         print(f"snapps: {error}", file=sys.stderr)
         return 2
 
-    snapshot_dir = os.path.abspath(args.snapshot_dir)
+    snapshot_dir = os.path.realpath(os.path.abspath(args.snapshot_dir))
     if not os.path.isdir(snapshot_dir):
         print(f"snapps: not a directory: {snapshot_dir}", file=sys.stderr)
         return 2
 
+    mount_points = _mount_points()
     removed = 0
-    for name in sorted(os.listdir(snapshot_dir), key=snapshot_sort_key):
-        snapshot_root = os.path.join(snapshot_dir, name, "snapshot")
-        target = snapshot_root + relative
-        # Defensive: never leave the snapshot directory, whatever `name` is.
-        if not target.startswith(snapshot_root + os.sep) or not os.path.lexists(target):
-            continue
-        # Only ever modify real snapshot subvolumes.
-        if not is_subvolume(snapshot_root):
-            continue
-        # A symlink *inside* the snapshot must not redirect the deletion into
-        # the live filesystem.  Only the parent directory is resolved: the
-        # final component is removed as a directory entry, never followed, so
-        # deleting a symlink itself stays legitimate.
-        real_root = os.path.realpath(snapshot_root)
-        if not resolves_inside(os.path.dirname(target), real_root):
-            print(
-                f"snapps: refusing to delete {target}: it resolves outside "
-                f"{snapshot_root}",
-                file=sys.stderr,
-            )
-            continue
-
-        result = set_subvolume_ro(snapshot_root, readonly=False)
-        if result.returncode != 0:
-            print(
-                f"snapps: cannot make {snapshot_root} writable: {stderr_of(result)}",
-                file=sys.stderr,
-            )
-            return 3
-        try:
-            remove_recursive(target)
-        finally:
-            result = set_subvolume_ro(snapshot_root, readonly=True)
-            if result.returncode != 0:
+    failures = 0
+    cache_dirty = False
+    with _SignalGuard():
+        with SnapshotLock(snapshot_dir):
+            try:
+                entries = os.listdir(snapshot_dir)
+            except OSError as error:
                 print(
-                    f"snapps: warning: {snapshot_root} left writable: "
-                    f"{stderr_of(result)}",
+                    f"snapps: cannot read {snapshot_dir}: {error.strerror}",
                     file=sys.stderr,
                 )
-        removed += 1
-        print(f"removed {relative} from {snapshot_root}", file=sys.stderr)
+                return 2
+            for name in sorted(entries, key=snapshot_sort_key):
+                if not _is_snapshot_name(name):
+                    continue
+                snapshot_root = os.path.join(snapshot_dir, name, "snapshot")
+                root_fd = None
+                parent_fd = None
+                try:
+                    root_fd = _open_snapshot_root(snapshot_dir, name)
+                    if root_fd is None:
+                        continue
+                    if not is_subvolume_fd(root_fd):
+                        print(
+                            f"snapps: cannot remove {relative} from "
+                            f"{snapshot_root}: not a btrfs subvolume",
+                            file=sys.stderr,
+                        )
+                        failures += 1
+                        continue
+                    root_st = os.fstat(root_fd)
+                    root_real = os.path.realpath(_proc_fd_path(root_fd))
+                    parent_fd, leaf = _open_parent_for_removal(
+                        root_fd, relative, root_st.st_dev, root_real, mount_points
+                    )
+                    try:
+                        os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    snapshot_ro = subvolume_is_readonly_fd(root_fd)
+                    if snapshot_ro is not True:
+                        if args.force_writable:
+                            state = (
+                                "writable"
+                                if snapshot_ro is False
+                                else "in an unknown read-only state"
+                            )
+                            print(
+                                f"snapps: warning: {snapshot_root} is {state}; "
+                                "continuing because --force-writable was given",
+                                file=sys.stderr,
+                            )
+                        else:
+                            print(
+                                f"snapps: refusing to modify {snapshot_root}: "
+                                "snapshot root is not read-only "
+                                "(use --force-writable to recover an interrupted "
+                                "rm)",
+                                file=sys.stderr,
+                            )
+                            failures += 1
+                            continue
+                    _validate_tree_at(
+                        parent_fd,
+                        leaf,
+                        root_st.st_dev,
+                        root_real,
+                        mount_points,
+                    )
+                    if not cache_dirty:
+                        _invalidate_cache(snapshot_dir)
+                        cache_dirty = True
+                    restore_ok = True
+                    try:
+                        result = set_subvolume_ro_fd(root_fd, False)
+                        if result.returncode != 0:
+                            raise SnappsError(
+                                f"cannot make {snapshot_root} writable: "
+                                f"{stderr_of(result)}"
+                            )
+                        _remove_tree_at(
+                            parent_fd,
+                            leaf,
+                            root_st.st_dev,
+                            root_real,
+                            mount_points,
+                        )
+                    finally:
+                        try:
+                            result = set_subvolume_ro_fd(root_fd, True)
+                        except OSError as error:
+                            restore_ok = False
+                            print(
+                                f"snapps: warning: {snapshot_root} left writable: "
+                                f"{error}",
+                                file=sys.stderr,
+                            )
+                        else:
+                            if result.returncode != 0:
+                                restore_ok = False
+                                print(
+                                    f"snapps: warning: {snapshot_root} left "
+                                    f"writable: {stderr_of(result)}",
+                                    file=sys.stderr,
+                                )
+                    removed += 1
+                    if not restore_ok:
+                        failures += 1
+                    print(
+                        f"removed {relative} from {snapshot_root}",
+                        file=sys.stderr,
+                    )
+                except (SnappsError, OSError) as error:
+                    failures += 1
+                    print(
+                        f"snapps: cannot remove {relative} from "
+                        f"{snapshot_root}: {error}",
+                        file=sys.stderr,
+                    )
+                finally:
+                    if parent_fd is not None:
+                        try:
+                            os.close(parent_fd)
+                        except OSError:
+                            pass
+                    if root_fd is not None:
+                        try:
+                            os.close(root_fd)
+                        except OSError:
+                            pass
 
     _progress(f"removed from {removed} snapshot(s)")
-    return 0
+    return 1 if failures else 0
 
 
 def main() -> int:
     argv = sys.argv[1:]
-    if argv and argv[0] == "rm":
-        return rm_main(argv[1:])
-    return view_main(argv)
+    try:
+        if argv and argv[0] == "rm":
+            return rm_main(argv[1:])
+        return view_main(argv)
+    except SnappsInterrupt as error:
+        print(f"snapps: {error}", file=sys.stderr)
+        return 128 + error.signum
+    except KeyboardInterrupt:
+        print("snapps: interrupted", file=sys.stderr)
+        return 130
+    except SnappsError as error:
+        print(f"snapps: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

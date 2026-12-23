@@ -15,12 +15,21 @@ stdenv.mkDerivation {
 
   nativeBuildInputs = [
     makeWrapper
+  ];
+  buildInputs = [
     python3
   ];
 
   dontUnpack = true;
   dontConfigure = true;
   dontBuild = true;
+
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    SNAPPS_PY=$src python3 ${./test_snapps.py}
+    runHook postCheck
+  '';
 
   installPhase = ''
     runHook preInstall
