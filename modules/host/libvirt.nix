@@ -3,6 +3,23 @@
   pkgs,
   ...
 }:
+let
+  yttriumVirglrenderer = pkgs.virglrenderer.overrideAttrs (prev: {
+    patches = (prev.patches or [ ]) ++ [
+      (patch /virglrenderer/yttrium-venus-shared-resources.patch)
+    ];
+  });
+
+  yttriumQemu =
+    (pkgs.qemu_kvm.override {
+      virglrenderer = yttriumVirglrenderer;
+    }).overrideAttrs
+      (prev: {
+        patches = (prev.patches or [ ]) ++ [
+          (patch /qemu/qemu-11.1.2-yttrium.patch)
+        ];
+      });
+in
 {
   virtualisation = {
     libvirtd = {
@@ -16,22 +33,7 @@
       */
 
       qemu = {
-        /*
-          package =
-          (pkgs.qemu_kvm.override {
-            buildPackages = pkgs.buildPackages // {
-              stdenv = pkgs.gcc15Stdenv;
-            };
-            stdenv = pkgs.gcc15Stdenv;
-          }).overrideAttrs
-            (prev: {
-              patches = (prev.patches or [ ]) ++ [
-                (patch /qemu/qemu-9.2.1-venus.patch)
-              ];
-
-              NIX_CFLAGS_COMPILE = "-march=x86-64-v3";
-            });
-        */
+        package = yttriumQemu;
 
         verbatimConfig = ''
           cgroup_device_acl = [

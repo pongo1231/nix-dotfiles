@@ -1,0 +1,1060 @@
+diff -r a/src/proxy/proxy_context.c b/src/proxy/proxy_context.c
+--- a/src/proxy/proxy_context.c	1970-01-01 01:00:01.000000000 +0100
++++ b/src/proxy/proxy_context.c	2026-12-25 04:40:16.667751925 +0100
+@@ -11,6 +11,7 @@
+ #include <unistd.h>
+ 
+ #include "server/render_protocol.h"
++#include "pipe/p_state.h"
+ #include "util/anon_file.h"
+ #include "util/bitscan.h"
+ 
+@@ -466,13 +467,25 @@
+    uint64_t res_size = res->map_size;
+    bool close_res_fd = false;
+    if (res_fd_type == VIRGL_RESOURCE_FD_INVALID) {
+-      /* importable pipe resouce can only export as dma-buf */
++      /* importable pipe resource can only export as dma-buf */
+       res_fd_type = virgl_resource_export_fd(res, &res_fd);
+       if (res_fd_type != VIRGL_RESOURCE_FD_DMABUF) {
+          /* close fd for unexpected fd type from succeeded export */
+          if (res_fd_type != VIRGL_RESOURCE_FD_INVALID)
+             close(res_fd);
+-         proxy_log("exported res %d to unexpected fd_type %d", res_id, res_fd_type);
++         if (res->pipe_resource) {
++            const struct pipe_resource *pres = res->pipe_resource;
++            proxy_log("exported res %d ctx=%u to unexpected fd_type %d original_fd_type %d pipe=%p target=%u format=%u bind=0x%x usage=%u flags=0x%x size=%ux%ux%u array=%u levels=%u samples=%u map_size=%" PRIu64 " map_info=0x%x",
++                      res_id, ctx->base.ctx_id, res_fd_type, res->fd_type,
++                      (void *)pres, pres->target, pres->format, pres->bind,
++                      pres->usage, pres->flags, pres->width0, pres->height0,
++                      pres->depth0, pres->array_size, pres->last_level + 1,
++                      pres->nr_samples, res->map_size, res->map_info);
++         } else {
++            proxy_log("exported res %d ctx=%u to unexpected fd_type %d original_fd_type %d pipe=NULL fd=%d map_size=%" PRIu64 " map_info=0x%x",
++                      res_id, ctx->base.ctx_id, res_fd_type, res->fd_type, res->fd,
++                      res->map_size, res->map_info);
++         }
+          return;
+       }
+ 
+diff -r a/src/venus/vkr_context.c b/src/venus/vkr_context.c
+--- a/src/venus/vkr_context.c	1970-01-01 01:00:01.000000000 +0100
++++ b/src/venus/vkr_context.c	2026-12-25 04:40:31.386713192 +0100
+@@ -34,6 +34,75 @@
+ #include "vkr_ring.h"
+ #include "vkr_transport.h"
+ 
++static struct hash_table *vkr_resource_table;
++static mtx_t vkr_resource_mutex;
++static uint32_t vkr_resource_table_ref;
++
++static mtx_t vkr_resource_table_ref_mutex;
++static once_flag vkr_resource_table_ref_mutex_once = ONCE_FLAG_INIT;
++
++static inline void
++vkr_context_free_resource(struct hash_entry *entry);
++static inline void
++vkr_context_free_resource_ref(struct hash_entry *entry);
++static inline const char *
++vkr_context_get_name(const struct vkr_context *ctx);
++static bool
++vkr_context_init_resource_table(struct vkr_context *ctx);
++static void
++vkr_context_fini_resource_table(struct vkr_context *ctx);
++
++static void
++vkr_context_init_resource_table_ref_mutex(void)
++{
++   int ret = mtx_init(&vkr_resource_table_ref_mutex, mtx_plain);
++   assert(ret == thrd_success);
++}
++
++static bool
++vkr_context_ref_resource_table(void)
++{
++   call_once(&vkr_resource_table_ref_mutex_once,
++             vkr_context_init_resource_table_ref_mutex);
++
++   mtx_lock(&vkr_resource_table_ref_mutex);
++
++   if (!vkr_resource_table_ref) {
++      if (mtx_init(&vkr_resource_mutex, mtx_plain) != thrd_success) {
++         mtx_unlock(&vkr_resource_table_ref_mutex);
++         return false;
++      }
++
++      vkr_resource_table =
++         _mesa_hash_table_create(NULL, _mesa_hash_u32, _mesa_key_u32_equal);
++      if (!vkr_resource_table) {
++         mtx_destroy(&vkr_resource_mutex);
++         mtx_unlock(&vkr_resource_table_ref_mutex);
++         return false;
++      }
++   }
++
++   vkr_resource_table_ref++;
++   mtx_unlock(&vkr_resource_table_ref_mutex);
++   return true;
++}
++
++static void
++vkr_context_unref_resource_table(void)
++{
++   call_once(&vkr_resource_table_ref_mutex_once,
++             vkr_context_init_resource_table_ref_mutex);
++
++   mtx_lock(&vkr_resource_table_ref_mutex);
++   assert(vkr_resource_table_ref);
++   if (--vkr_resource_table_ref == 0) {
++      _mesa_hash_table_destroy(vkr_resource_table, vkr_context_free_resource);
++      vkr_resource_table = NULL;
++      mtx_destroy(&vkr_resource_mutex);
++   }
++   mtx_unlock(&vkr_resource_table_ref_mutex);
++}
++
+ void
+ vkr_context_add_instance(struct vkr_context *ctx,
+                          struct vkr_instance *instance,
+@@ -194,45 +263,396 @@
+    free(res);
+ }
+ 
++struct vkr_context_resource_ref {
++   uint32_t res_id;
++   uint32_t count;
++};
++
++static inline void
++vkr_context_free_resource_ref(struct hash_entry *entry)
++{
++   free(entry->data);
++}
++
+ static inline bool
++vkr_context_uses_shared_resource_table(const struct vkr_context *ctx)
++{
++   return ctx->global_resource_ids;
++}
++
++static bool
++vkr_context_init_resource_table(struct vkr_context *ctx)
++{
++   if (mtx_init(&ctx->resource_mutex, mtx_plain) != thrd_success)
++      return false;
++
++   ctx->resource_table =
++      _mesa_hash_table_create(NULL, _mesa_hash_u32, _mesa_key_u32_equal);
++   if (!ctx->resource_table) {
++      mtx_destroy(&ctx->resource_mutex);
++      return false;
++   }
++
++   if (vkr_context_uses_shared_resource_table(ctx) &&
++       !vkr_context_ref_resource_table()) {
++      _mesa_hash_table_destroy(ctx->resource_table, vkr_context_free_resource_ref);
++      mtx_destroy(&ctx->resource_mutex);
++      return false;
++   }
++
++   return true;
++}
++
++static void
++vkr_context_remove_global_resource_locked(uint32_t res_id)
++{
++   struct hash_entry *entry = _mesa_hash_table_search(vkr_resource_table, &res_id);
++   if (likely(entry)) {
++      struct vkr_resource *res = entry->data;
++      if (res->refcount > 1)
++         res->refcount--;
++      else {
++         _mesa_hash_table_remove(vkr_resource_table, entry);
++         struct hash_entry removed_entry = { .data = res };
++         vkr_context_free_resource(&removed_entry);
++      }
++   }
++}
++
++static bool
++vkr_context_add_resource_ref_locked(struct vkr_context *ctx, uint32_t res_id)
++{
++   struct hash_entry *entry = _mesa_hash_table_search(ctx->resource_table, &res_id);
++   if (entry) {
++      struct vkr_context_resource_ref *ref = entry->data;
++      ref->count++;
++      return true;
++   }
++
++   struct vkr_context_resource_ref *ref = malloc(sizeof(*ref));
++   if (!ref)
++      return false;
++
++   ref->res_id = res_id;
++   ref->count = 1;
++
++   entry = _mesa_hash_table_insert(ctx->resource_table, &ref->res_id, ref);
++   if (!entry) {
++      free(ref);
++      return false;
++   }
++
++   return true;
++}
++
++static bool
++vkr_context_remove_resource_ref_locked(struct vkr_context *ctx, uint32_t res_id)
++{
++   struct hash_entry *entry = _mesa_hash_table_search(ctx->resource_table, &res_id);
++   if (!entry)
++      return false;
++
++   struct vkr_context_resource_ref *ref = entry->data;
++   assert(ref->count);
++   if (--ref->count)
++      return true;
++
++   _mesa_hash_table_remove(ctx->resource_table, entry);
++   struct hash_entry removed_entry = { .data = ref };
++   vkr_context_free_resource_ref(&removed_entry);
++   return true;
++}
++
++static bool
++vkr_context_has_resource_ref_locked(struct vkr_context *ctx, uint32_t res_id)
++{
++   return _mesa_hash_table_search(ctx->resource_table, &res_id);
++}
++
++static void
++vkr_context_release_resource_ref(UNUSED const void *key, void *data, UNUSED void *closure)
++{
++   struct vkr_context_resource_ref *ref = data;
++
++   for (uint32_t i = 0; i < ref->count; i++)
++      vkr_context_remove_global_resource_locked(ref->res_id);
++}
++
++struct vkr_context_resource_log_state {
++   struct vkr_context *ctx;
++   uint32_t count;
++};
++
++static void
++vkr_context_log_shared_resource_ref(UNUSED const void *key, void *data, void *closure)
++{
++   struct vkr_context_resource_log_state *state = closure;
++   const struct vkr_context_resource_ref *ref = data;
++   const struct hash_entry *entry =
++      _mesa_hash_table_search(vkr_resource_table, &ref->res_id);
++
++   state->count++;
++   if (!entry) {
++      vkr_log("context %d (%s) destroyed with missing resource ref: "
++              "res_id=%u local_refcount=%u",
++              state->ctx->ctx_id, vkr_context_get_name(state->ctx), ref->res_id,
++              ref->count);
++      return;
++   }
++
++   const struct vkr_resource *res = entry->data;
++   vkr_log("context %d (%s) destroyed with resource ref: res_id=%u "
++           "blob_id=%" PRIu64 " global_refcount=%u local_refcount=%u "
++           "owner_ctx_id=%u fd_type=%d size=%zu",
++           state->ctx->ctx_id, vkr_context_get_name(state->ctx), res->res_id,
++           res->blob_id, res->refcount, ref->count, res->owner_ctx_id, res->fd_type,
++           res->size);
++}
++
++static void
++vkr_context_fini_resource_table(struct vkr_context *ctx)
++{
++   if (vkr_context_uses_shared_resource_table(ctx)) {
++      mtx_lock(&vkr_resource_mutex);
++      mtx_lock(&ctx->resource_mutex);
++      hash_table_call_foreach(ctx->resource_table, vkr_context_release_resource_ref,
++                              NULL);
++      mtx_unlock(&ctx->resource_mutex);
++      mtx_unlock(&vkr_resource_mutex);
++
++      _mesa_hash_table_destroy(ctx->resource_table, vkr_context_free_resource_ref);
++      mtx_destroy(&ctx->resource_mutex);
++      vkr_context_unref_resource_table();
++      return;
++   }
++
++   _mesa_hash_table_destroy(ctx->resource_table, vkr_context_free_resource);
++   mtx_destroy(&ctx->resource_mutex);
++}
++
++static inline bool
+ vkr_context_add_resource(struct vkr_context *ctx, struct vkr_resource *res)
+ {
++   if (vkr_context_uses_shared_resource_table(ctx)) {
++      bool ret = false;
++
++      mtx_lock(&vkr_resource_mutex);
++      mtx_lock(&ctx->resource_mutex);
++
++      if (_mesa_hash_table_search(vkr_resource_table, &res->res_id))
++         goto out_shared;
++
++      if (!vkr_context_add_resource_ref_locked(ctx, res->res_id))
++         goto out_shared;
++
++      if (!_mesa_hash_table_insert(vkr_resource_table, &res->res_id, res)) {
++         vkr_context_remove_resource_ref_locked(ctx, res->res_id);
++         goto out_shared;
++      }
++
++      ret = true;
++
++   out_shared:
++      mtx_unlock(&ctx->resource_mutex);
++      mtx_unlock(&vkr_resource_mutex);
++      return ret;
++   }
++
+    mtx_lock(&ctx->resource_mutex);
+-   assert(!_mesa_hash_table_search(ctx->resource_table, &res->res_id));
++   if (_mesa_hash_table_search(ctx->resource_table, &res->res_id)) {
++      mtx_unlock(&ctx->resource_mutex);
++      return false;
++   }
+    struct hash_entry *entry =
+       _mesa_hash_table_insert(ctx->resource_table, &res->res_id, res);
+    mtx_unlock(&ctx->resource_mutex);
+-
+    return entry;
+ }
+ 
+ static inline void
+ vkr_context_remove_resource(struct vkr_context *ctx, uint32_t res_id)
+ {
++   if (vkr_context_uses_shared_resource_table(ctx)) {
++      mtx_lock(&vkr_resource_mutex);
++      mtx_lock(&ctx->resource_mutex);
++
++      if (vkr_context_remove_resource_ref_locked(ctx, res_id))
++         vkr_context_remove_global_resource_locked(res_id);
++
++      mtx_unlock(&ctx->resource_mutex);
++      mtx_unlock(&vkr_resource_mutex);
++      return;
++   }
++
+    mtx_lock(&ctx->resource_mutex);
+    struct hash_entry *entry = _mesa_hash_table_search(ctx->resource_table, &res_id);
+    if (likely(entry)) {
+-      vkr_context_free_resource(entry);
+-      _mesa_hash_table_remove(ctx->resource_table, entry);
++      struct vkr_resource *res = entry->data;
++      if (res->refcount > 1)
++         res->refcount--;
++      else {
++         _mesa_hash_table_remove(ctx->resource_table, entry);
++         struct hash_entry removed_entry = { .data = res };
++         vkr_context_free_resource(&removed_entry);
++      }
+    }
+    mtx_unlock(&ctx->resource_mutex);
+ }
+ 
++static void
++vkr_context_log_resource_ref(UNUSED const void *key, void *data, void *closure)
++{
++   struct vkr_context_resource_log_state *state = closure;
++   const struct vkr_resource *res = data;
++
++   if (res->owner_ctx_id != state->ctx->ctx_id)
++      return;
++
++   state->count++;
++   vkr_log("context %d (%s) destroyed with resource ref: res_id=%u "
++           "blob_id=%" PRIu64 " refcount=%u fd_type=%d size=%zu",
++           state->ctx->ctx_id, vkr_context_get_name(state->ctx), res->res_id,
++           res->blob_id, res->refcount, res->fd_type, res->size);
++}
++
++static void
++vkr_context_log_resource_refs(struct vkr_context *ctx)
++{
++   struct vkr_context_resource_log_state state = {
++      .ctx = ctx,
++   };
++
++   if (vkr_context_uses_shared_resource_table(ctx)) {
++      mtx_lock(&vkr_resource_mutex);
++      mtx_lock(&ctx->resource_mutex);
++      hash_table_call_foreach(ctx->resource_table, vkr_context_log_shared_resource_ref,
++                              &state);
++      mtx_unlock(&ctx->resource_mutex);
++      mtx_unlock(&vkr_resource_mutex);
++   } else {
++      mtx_lock(&ctx->resource_mutex);
++      hash_table_call_foreach(ctx->resource_table, vkr_context_log_resource_ref,
++                              &state);
++      mtx_unlock(&ctx->resource_mutex);
++   }
++
++   if (state.count) {
++      vkr_log("destroyed context %d (%s) with %u resource%s still referenced",
++              ctx->ctx_id, vkr_context_get_name(ctx), state.count,
++              state.count == 1 ? "" : "s");
++   }
++}
++
++struct vkr_resource *
++vkr_context_get_resource(struct vkr_context *ctx, uint32_t res_id)
++{
++   struct vkr_resource *res;
++
++   if (vkr_context_uses_shared_resource_table(ctx)) {
++      mtx_lock(&vkr_resource_mutex);
++      mtx_lock(&ctx->resource_mutex);
++
++      if (vkr_context_has_resource_ref_locked(ctx, res_id)) {
++         const struct hash_entry *entry =
++            _mesa_hash_table_search(vkr_resource_table, &res_id);
++         res = likely(entry) ? entry->data : NULL;
++      } else {
++         res = NULL;
++      }
++
++      mtx_unlock(&ctx->resource_mutex);
++      mtx_unlock(&vkr_resource_mutex);
++      return res;
++   }
++
++   mtx_lock(&ctx->resource_mutex);
++   const struct hash_entry *entry = _mesa_hash_table_search(ctx->resource_table, &res_id);
++   res = likely(entry) ? entry->data : NULL;
++   mtx_unlock(&ctx->resource_mutex);
++
++   return res;
++}
++
+ static bool
+ vkr_context_import_resource_internal(struct vkr_context *ctx,
+                                      uint32_t res_id,
++                                     uint64_t blob_id,
+                                      uint64_t blob_size,
+                                      enum virgl_resource_fd_type fd_type,
+                                      int fd,
+-                                     void *mmap_ptr)
++                                     void *mmap_ptr,
++                                     bool allow_existing)
+ {
+-   assert(!vkr_context_get_resource(ctx, res_id));
++   if (vkr_context_uses_shared_resource_table(ctx)) {
++      mtx_lock(&vkr_resource_mutex);
++      mtx_lock(&ctx->resource_mutex);
+ 
++      struct hash_entry *existing_entry =
++         _mesa_hash_table_search(vkr_resource_table, &res_id);
++      if (existing_entry) {
++         if (!allow_existing) {
++            mtx_unlock(&ctx->resource_mutex);
++            mtx_unlock(&vkr_resource_mutex);
++            return false;
++         }
++
++         if (!vkr_context_add_resource_ref_locked(ctx, res_id)) {
++            mtx_unlock(&ctx->resource_mutex);
++            mtx_unlock(&vkr_resource_mutex);
++            return false;
++         }
++
++         /* Keep the existing object and drop the duplicate handle/mapping supplied
++          * by this import.  This is expected when a globally visible resource is
++          * imported into another context.
++          */
++         struct vkr_resource *existing = existing_entry->data;
++         existing->refcount++;
++         mtx_unlock(&ctx->resource_mutex);
++         mtx_unlock(&vkr_resource_mutex);
++         if (mmap_ptr)
++            munmap(mmap_ptr, blob_size);
++         else if (fd >= 0)
++            close(fd);
++         return true;
++      }
++
++      mtx_unlock(&ctx->resource_mutex);
++      mtx_unlock(&vkr_resource_mutex);
++   } else {
++      mtx_lock(&ctx->resource_mutex);
++      struct hash_entry *existing_entry =
++         _mesa_hash_table_search(ctx->resource_table, &res_id);
++      if (existing_entry) {
++         if (!allow_existing) {
++            mtx_unlock(&ctx->resource_mutex);
++            return false;
++         }
++
++         /* Keep the existing object and drop the duplicate handle/mapping supplied
++          * by this import.  This is expected when a resource is imported after it
++          * is already visible to the context.
++          */
++         struct vkr_resource *existing = existing_entry->data;
++         existing->refcount++;
++         mtx_unlock(&ctx->resource_mutex);
++         if (mmap_ptr)
++            munmap(mmap_ptr, blob_size);
++         else if (fd >= 0)
++            close(fd);
++         return true;
++      }
++      mtx_unlock(&ctx->resource_mutex);
++   }
++
+    struct vkr_resource *res = malloc(sizeof(*res));
+    if (!res)
+       return false;
+ 
+    res->res_id = res_id;
++   res->refcount = 1;
++   res->owner_ctx_id = ctx->ctx_id;
++   res->blob_id = blob_id;
+    res->fd_type = fd_type;
+    res->size = blob_size;
+ 
+@@ -257,14 +677,13 @@
+                                      uint64_t blob_size,
+                                      int fd)
+ {
+-   assert(!vkr_context_get_resource(ctx, res_id));
+-
+    void *mmap_ptr = mmap(NULL, blob_size, PROT_WRITE | PROT_READ, MAP_SHARED, fd, 0);
+    if (mmap_ptr == MAP_FAILED)
+       return false;
+ 
+-   if (!vkr_context_import_resource_internal(ctx, res_id, blob_size,
+-                                             VIRGL_RESOURCE_FD_SHM, -1, mmap_ptr)) {
++   if (!vkr_context_import_resource_internal(ctx, res_id, 0, blob_size,
++                                             VIRGL_RESOURCE_FD_SHM, -1, mmap_ptr,
++                                             true)) {
+       munmap(mmap_ptr, blob_size);
+       return false;
+    }
+@@ -278,7 +697,8 @@
+                                      uint64_t blob_size,
+                                      struct virgl_context_blob *out_blob)
+ {
+-   assert(!vkr_context_get_resource(ctx, res_id));
++   if (vkr_context_get_resource(ctx, res_id))
++      return false;
+ 
+    int fd = os_create_anonymous_file(blob_size, "vkr-shmem");
+    if (fd < 0)
+@@ -290,8 +710,9 @@
+       return false;
+    }
+ 
+-   if (!vkr_context_import_resource_internal(ctx, res_id, blob_size,
+-                                             VIRGL_RESOURCE_FD_SHM, -1, mmap_ptr)) {
++   if (!vkr_context_import_resource_internal(ctx, res_id, 0, blob_size,
++                                             VIRGL_RESOURCE_FD_SHM, -1, mmap_ptr,
++                                             false)) {
+       munmap(mmap_ptr, blob_size);
+       close(fd);
+       return false;
+@@ -314,7 +735,8 @@
+                                                uint32_t blob_flags,
+                                                struct virgl_context_blob *out_blob)
+ {
+-   assert(!vkr_context_get_resource(ctx, res_id));
++   if (vkr_context_get_resource(ctx, res_id))
++      return false;
+ 
+    struct vkr_device_memory *mem = vkr_context_get_object(ctx, blob_id);
+    if (!mem || mem->base.type != VK_OBJECT_TYPE_DEVICE_MEMORY)
+@@ -337,8 +759,8 @@
+       }
+    }
+ 
+-   if (!vkr_context_import_resource_internal(ctx, res_id, blob_size, blob.type, res_fd,
+-                                             NULL)) {
++   if (!vkr_context_import_resource_internal(ctx, res_id, blob_id, blob_size,
++                                             blob.type, res_fd, NULL, false)) {
+       if (res_fd >= 0)
+          close(res_fd);
+       close(blob.u.fd);
+@@ -378,7 +800,8 @@
+    if (fd_type == VIRGL_RESOURCE_FD_SHM)
+       return vkr_context_import_resource_from_shm(ctx, res_id, size, fd);
+ 
+-   return vkr_context_import_resource_internal(ctx, res_id, size, fd_type, fd, NULL);
++   return vkr_context_import_resource_internal(ctx, res_id, 0, size, fd_type, fd, NULL,
++                                               true);
+ }
+ 
+ void
+@@ -472,10 +895,13 @@
+ vkr_context_get_name(const struct vkr_context *ctx)
+ {
+    /* ctx->instance_name is the application name while ctx->debug_name is
+-    * usually the guest process name or the hypervisor name.  This never
+-    * returns NULL because ctx->debug_name is never NULL.
++    * usually the guest process name or the hypervisor name.
+     */
+-   return ctx->instance_name ? ctx->instance_name : ctx->debug_name;
++   if (ctx->instance_name && ctx->instance_name[0] != '\0')
++      return ctx->instance_name;
++   if (ctx->debug_name && ctx->debug_name[0] != '\0')
++      return ctx->debug_name;
++   return "unnamed";
+ }
+ 
+ static inline void
+@@ -618,16 +1044,16 @@
+    if (ctx->ring_monitor.started)
+       vkr_context_ring_monitor_fini(ctx);
+ 
++   vkr_context_log_resource_refs(ctx);
++
+    if (ctx->instance) {
+       vkr_log("destroying context %d (%s) with a valid instance", ctx->ctx_id,
+               vkr_context_get_name(ctx));
+ 
+       vkr_instance_destroy(ctx, ctx->instance, false);
+    }
++   vkr_context_fini_resource_table(ctx);
+ 
+-   _mesa_hash_table_destroy(ctx->resource_table, vkr_context_free_resource);
+-   mtx_destroy(&ctx->resource_mutex);
+-
+    _mesa_hash_table_destroy(ctx->object_table, vkr_context_free_object);
+    mtx_destroy(&ctx->object_mutex);
+ 
+@@ -661,6 +1087,7 @@
+ 
+ struct vkr_context *
+ vkr_context_create(uint32_t ctx_id,
++                   uint32_t ctx_flags,
+                    vkr_renderer_retire_fence_callback_type cb,
+                    size_t debug_len,
+                    const char *debug_name)
+@@ -676,6 +1103,8 @@
+    }
+ 
+    ctx->ctx_id = ctx_id;
++   ctx->global_resource_ids =
++      !!(ctx_flags & VIRGL_RENDERER_CONTEXT_FLAG_GLOBAL_RESOURCE_IDS);
+    ctx->retire_fence = cb;
+    ctx->debug_name = malloc(debug_len + 1);
+    if (!ctx->debug_name)
+@@ -705,12 +1134,7 @@
+    if (!ctx->object_table)
+       goto err_ctx_object_table;
+ 
+-   if (mtx_init(&ctx->resource_mutex, mtx_plain) != thrd_success)
+-      goto err_ctx_resource_mutex;
+-
+-   ctx->resource_table =
+-      _mesa_hash_table_create(NULL, _mesa_hash_u32, _mesa_key_u32_equal);
+-   if (!ctx->resource_table)
++   if (!vkr_context_init_resource_table(ctx))
+       goto err_ctx_resource_table;
+ 
+    if (vkr_cs_decoder_init(&ctx->decoder, ctx))
+@@ -734,10 +1158,8 @@
+ err_cs_encoder_init:
+    vkr_cs_decoder_fini(&ctx->decoder);
+ err_cs_decoder_init:
+-   _mesa_hash_table_destroy(ctx->resource_table, vkr_context_free_resource);
++   vkr_context_fini_resource_table(ctx);
+ err_ctx_resource_table:
+-   mtx_destroy(&ctx->resource_mutex);
+-err_ctx_resource_mutex:
+    _mesa_hash_table_destroy(ctx->object_table, vkr_context_free_object);
+ err_ctx_object_table:
+    mtx_destroy(&ctx->object_mutex);
+diff -r a/src/venus/vkr_context.h b/src/venus/vkr_context.h
+--- a/src/venus/vkr_context.h	1970-01-01 01:00:01.000000000 +0100
++++ b/src/venus/vkr_context.h	2026-12-25 04:40:16.668873456 +0100
+@@ -21,6 +21,9 @@
+  */
+ struct vkr_resource {
+    uint32_t res_id;
++   uint32_t refcount;
++   uint32_t owner_ctx_id;
++   uint64_t blob_id;
+ 
+    enum virgl_resource_fd_type fd_type;
+ 
+@@ -85,6 +88,11 @@
+    mtx_t object_mutex;
+    struct hash_table *object_table;
+ 
++   /* If true, resource ids are unique across contexts and are also stored in the
++    * global table.  resource_table is always per-context: it stores resources
++    * directly for private ids, and per-context refs for global ids.
++    */
++   bool global_resource_ids;
+    mtx_t resource_mutex;
+    struct hash_table *resource_table;
+ 
+@@ -107,6 +115,7 @@
+ 
+ struct vkr_context *
+ vkr_context_create(uint32_t ctx_id,
++                   uint32_t ctx_flags,
+                    vkr_renderer_retire_fence_callback_type cb,
+                    size_t debug_len,
+                    const char *debug_name);
+@@ -144,16 +153,9 @@
+ void
+ vkr_context_destroy_resource(struct vkr_context *ctx, uint32_t res_id);
+ 
+-static inline struct vkr_resource *
+-vkr_context_get_resource(struct vkr_context *ctx, uint32_t res_id)
+-{
+-   mtx_lock(&ctx->resource_mutex);
+-   const struct hash_entry *entry = _mesa_hash_table_search(ctx->resource_table, &res_id);
+-   mtx_unlock(&ctx->resource_mutex);
++struct vkr_resource *
++vkr_context_get_resource(struct vkr_context *ctx, uint32_t res_id);
+ 
+-   return likely(entry) ? entry->data : NULL;
+-}
+-
+ static inline void
+ vkr_context_set_fatal(struct vkr_context *ctx)
+ {
+diff -r a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+--- a/src/venus/vkr_device.c	1970-01-01 01:00:01.000000000 +0100
++++ b/src/venus/vkr_device.c	2026-12-25 04:40:16.669202354 +0100
+@@ -61,6 +61,18 @@
+    return VK_SUCCESS;
+ }
+ 
++static bool
++vkr_device_create_info_has_extension(const VkDeviceCreateInfo *info,
++                                     const char *name)
++{
++   for (uint32_t i = 0; i < info->enabledExtensionCount; i++) {
++      if (!strcmp(info->ppEnabledExtensionNames[i], name))
++         return true;
++   }
++
++   return false;
++}
++
+ static void
+ vkr_device_init_proc_table(struct vkr_device *dev,
+                            uint32_t api_version,
+@@ -132,6 +144,11 @@
+    uint32_t ext_count = args->pCreateInfo->enabledExtensionCount;
+    ext_count += physical_dev->KHR_external_memory_fd;
+    ext_count += physical_dev->EXT_external_memory_dma_buf;
++   const bool add_external_memory_host =
++      physical_dev->EXT_external_memory_host &&
++      !vkr_device_create_info_has_extension(args->pCreateInfo,
++                                            "VK_EXT_external_memory_host");
++   ext_count += add_external_memory_host;
+    ext_count += physical_dev->KHR_external_fence_fd;
+    if (ext_count > args->pCreateInfo->enabledExtensionCount) {
+       exts = malloc(sizeof(*exts) * ext_count);
+@@ -147,6 +164,8 @@
+          exts[ext_count++] = "VK_KHR_external_memory_fd";
+       if (physical_dev->EXT_external_memory_dma_buf)
+          exts[ext_count++] = "VK_EXT_external_memory_dma_buf";
++      if (add_external_memory_host)
++         exts[ext_count++] = "VK_EXT_external_memory_host";
+       if (physical_dev->KHR_external_fence_fd)
+          exts[ext_count++] = "VK_KHR_external_fence_fd";
+ 
+diff -r a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+--- a/src/venus/vkr_device_memory.c	1970-01-01 01:00:01.000000000 +0100
++++ b/src/venus/vkr_device_memory.c	2026-12-25 04:40:16.669560228 +0100
+@@ -47,6 +47,79 @@
+    return true;
+ }
+ 
++static PFN_vkGetMemoryHostPointerPropertiesEXT
++vkr_device_get_memory_host_pointer_properties(struct vkr_device *dev)
++{
++   if (!dev->physical_device->EXT_external_memory_host)
++      return NULL;
++
++   struct vn_physical_device_proc_table *vk = &dev->physical_device->proc_table;
++   return (PFN_vkGetMemoryHostPointerPropertiesEXT)vk->GetDeviceProcAddr(
++      dev->base.handle.device, "vkGetMemoryHostPointerPropertiesEXT");
++}
++
++static bool
++vkr_get_host_pointer_properties(struct vkr_device *dev,
++                                const struct vkr_resource *res,
++                                VkExternalMemoryHandleTypeFlagBits *out_handle_type,
++                                VkMemoryHostPointerPropertiesEXT *out_props)
++{
++   const PFN_vkGetMemoryHostPointerPropertiesEXT get_host_ptr_props =
++      vkr_device_get_memory_host_pointer_properties(dev);
++   if (!get_host_ptr_props || !res->u.data)
++      return false;
++
++   const VkExternalMemoryHandleTypeFlagBits handle_types[] = {
++      VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT,
++      VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
++   };
++
++   for (uint32_t i = 0; i < ARRAY_SIZE(handle_types); i++) {
++      VkMemoryHostPointerPropertiesEXT props = {
++         .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
++      };
++      VkResult ret = get_host_ptr_props(dev->base.handle.device,
++                                        handle_types[i], res->u.data,
++                                        &props);
++      if (ret == VK_SUCCESS) {
++         *out_handle_type = handle_types[i];
++         *out_props = props;
++         return true;
++      }
++
++      vkr_log("host pointer memory props failed ret=%d res_id=%u ptr=%p handle_type=0x%x",
++              ret, res->res_id, res->u.data, handle_types[i]);
++   }
++
++   return false;
++}
++
++static bool
++vkr_get_host_pointer_info_from_resource_info(
++   struct vkr_context *ctx,
++   const VkImportMemoryResourceInfoMESA *res_info,
++   VkExternalMemoryHandleTypeFlagBits handle_type,
++   VkImportMemoryHostPointerInfoEXT *out)
++{
++   struct vkr_resource *res = vkr_context_get_resource(ctx, res_info->resourceId);
++   if (!res) {
++      vkr_log("failed to import resource: invalid res_id %u", res_info->resourceId);
++      vkr_context_set_fatal(ctx);
++      return false;
++   }
++
++   if (res->fd_type != VIRGL_RESOURCE_FD_SHM || !res->u.data)
++      return false;
++
++   *out = (VkImportMemoryHostPointerInfoEXT){
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
++      .pNext = res_info->pNext,
++      .handleType = handle_type,
++      .pHostPointer = res->u.data,
++   };
++   return true;
++}
++
+ #if defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
+ #include <fcntl.h>
+ #include <linux/udmabuf.h>
+@@ -245,17 +318,57 @@
+ 
+    /* translate VkImportMemoryResourceInfoMESA into VkImportMemoryFdInfoKHR in place */
+    VkImportMemoryFdInfoKHR local_import_info = { .fd = -1 };
++   VkImportMemoryHostPointerInfoEXT local_host_ptr_info = { 0 };
++   uint32_t host_ptr_memory_type_bits = 0;
++   VkExternalMemoryHandleTypeFlagBits host_ptr_handle_type = 0;
+    VkImportMemoryResourceInfoMESA *res_info = NULL;
+    VkBaseInStructure *prev_of_res_info = vkr_find_prev_struct(
+       alloc_info, VK_STRUCTURE_TYPE_IMPORT_MEMORY_RESOURCE_INFO_MESA);
+    if (prev_of_res_info) {
+       res_info = (VkImportMemoryResourceInfoMESA *)prev_of_res_info->pNext;
+-      if (!vkr_get_fd_info_from_resource_info(ctx, res_info, &local_import_info)) {
++      struct vkr_resource *res = vkr_context_get_resource(ctx, res_info->resourceId);
++      if (!res) {
++         vkr_log("failed to import resource: invalid res_id %u", res_info->resourceId);
++         vkr_context_set_fatal(ctx);
+          args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+          return;
+       }
+ 
+-      prev_of_res_info->pNext = (const struct VkBaseInStructure *)&local_import_info;
++      if (res->fd_type == VIRGL_RESOURCE_FD_SHM) {
++         VkMemoryHostPointerPropertiesEXT host_ptr_props = {
++            .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
++         };
++         if (!vkr_get_host_pointer_properties(dev, res, &host_ptr_handle_type,
++                                              &host_ptr_props) ||
++             !vkr_get_host_pointer_info_from_resource_info(ctx, res_info,
++                                                           host_ptr_handle_type,
++                                                           &local_host_ptr_info)) {
++            args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++            return;
++         }
++
++         if (!(host_ptr_props.memoryTypeBits & (1u << mem_type_index))) {
++            vkr_log("host pointer memory type mismatch res_id=%u type=%u bits=0x%x ptr=%p handle_type=0x%x",
++                    res_info->resourceId, mem_type_index,
++                    host_ptr_props.memoryTypeBits,
++                    local_host_ptr_info.pHostPointer,
++                    host_ptr_handle_type);
++            args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++            return;
++         }
++
++         host_ptr_memory_type_bits = host_ptr_props.memoryTypeBits;
++         prev_of_res_info->pNext =
++            (const struct VkBaseInStructure *)&local_host_ptr_info;
++      } else {
++         if (!vkr_get_fd_info_from_resource_info(ctx, res_info, &local_import_info)) {
++            args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++            return;
++         }
++
++         prev_of_res_info->pNext =
++            (const struct VkBaseInStructure *)&local_import_info;
++      }
+    }
+ 
+    VkExportMemoryAllocateInfo *export_info =
+@@ -367,6 +480,14 @@
+ 
+    struct vkr_device_memory *mem = vkr_device_memory_create_and_add(ctx, args);
+    if (!mem) {
++      if (local_host_ptr_info.pHostPointer) {
++         vkr_log("host pointer memory import failed ret=%d res_id=%u ptr=%p alloc_size=0x%" PRIx64 " type=%u bits=0x%x handle_type=0x%x",
++                 args->ret, res_info->resourceId,
++                 local_host_ptr_info.pHostPointer,
++                 alloc_info->allocationSize, mem_type_index,
++                 host_ptr_memory_type_bits,
++                 host_ptr_handle_type);
++      }
+       if (local_import_info.fd >= 0)
+          close(local_import_info.fd);
+       if (gbm_bo)
+@@ -438,6 +559,32 @@
+       return;
+    }
+ 
++   vn_replace_vkGetMemoryResourcePropertiesMESA_args_handle(args);
++
++   if (res->fd_type == VIRGL_RESOURCE_FD_SHM) {
++      VkExternalMemoryHandleTypeFlagBits handle_type = 0;
++      VkMemoryHostPointerPropertiesEXT host_ptr_props = {
++         .sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
++      };
++      if (!vkr_get_host_pointer_properties(dev, res, &handle_type,
++                                           &host_ptr_props)) {
++         args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++         return;
++      }
++
++      args->pMemoryResourceProperties->memoryTypeBits =
++         host_ptr_props.memoryTypeBits;
++
++      VkMemoryResourceAllocationSizePropertiesMESA *alloc_size_props =
++         vkr_find_struct(args->pMemoryResourceProperties->pNext,
++                         VK_STRUCTURE_TYPE_MEMORY_RESOURCE_ALLOCATION_SIZE_PROPERTIES_MESA);
++      if (alloc_size_props)
++         alloc_size_props->allocationSize = res->size;
++
++      args->ret = VK_SUCCESS;
++      return;
++   }
++
+    if (res->fd_type != VIRGL_RESOURCE_FD_DMABUF) {
+       args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+       return;
+@@ -450,7 +597,6 @@
+       .pNext = NULL,
+       .memoryTypeBits = 0,
+    };
+-   vn_replace_vkGetMemoryResourcePropertiesMESA_args_handle(args);
+    args->ret =
+       vk->GetMemoryFdPropertiesKHR(args->device, handle_type, res->u.fd, &mem_fd_props);
+    if (args->ret != VK_SUCCESS)
+diff -r a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+--- a/src/venus/vkr_physical_device.c	1970-01-01 01:00:01.000000000 +0100
++++ b/src/venus/vkr_physical_device.c	2026-12-25 04:40:16.669924914 +0100
+@@ -273,6 +273,8 @@
+          physical_dev->KHR_external_memory_fd = true;
+       else if (!strcmp(props->extensionName, "VK_EXT_external_memory_dma_buf"))
+          physical_dev->EXT_external_memory_dma_buf = true;
++      else if (!strcmp(props->extensionName, "VK_EXT_external_memory_host"))
++         physical_dev->EXT_external_memory_host = true;
+       else if (!strcmp(props->extensionName, "VK_KHR_external_fence_fd"))
+          physical_dev->KHR_external_fence_fd = true;
+ 
+@@ -281,6 +283,10 @@
+          if (props->specVersion > spec_ver)
+             props->specVersion = spec_ver;
+          exts[advertised_count++] = exts[i];
++      } else if (!strcmp(props->extensionName, "VK_EXT_external_memory_host")) {
++         if (props->specVersion > VK_EXT_EXTERNAL_MEMORY_HOST_SPEC_VERSION)
++            props->specVersion = VK_EXT_EXTERNAL_MEMORY_HOST_SPEC_VERSION;
++         exts[advertised_count++] = exts[i];
+       }
+    }
+ 
+diff -r a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+--- a/src/venus/vkr_physical_device.h	1970-01-01 01:00:01.000000000 +0100
++++ b/src/venus/vkr_physical_device.h	2026-12-25 04:40:31.385334839 +0100
+@@ -23,6 +23,7 @@
+ 
+    bool KHR_external_memory_fd;
+    bool EXT_external_memory_dma_buf;
++   bool EXT_external_memory_host;
+ 
+    bool KHR_external_fence_fd;
+    bool KHR_external_semaphore_fd;
+diff -r a/src/venus/vkr_renderer.c b/src/venus/vkr_renderer.c
+--- a/src/venus/vkr_renderer.c	1970-01-01 01:00:01.000000000 +0100
++++ b/src/venus/vkr_renderer.c	2026-12-25 04:40:16.670619711 +0100
+@@ -108,7 +108,10 @@
+    TRACE_FUNC();
+ 
+    assert(ctx_id);
+-   assert(!(ctx_flags & ~VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK));
++   const uint32_t supported_flags =
++      VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK |
++      VIRGL_RENDERER_CONTEXT_FLAG_GLOBAL_RESOURCE_IDS;
++   assert(!(ctx_flags & ~supported_flags));
+ 
+    if ((ctx_flags & VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK) !=
+        VIRTGPU_DRM_CAPSET_VENUS)
+@@ -119,7 +122,8 @@
+    if (ctx)
+       return false;
+ 
+-   ctx = vkr_context_create(ctx_id, vkr_state.cbs->retire_fence, nlen, name);
++   ctx = vkr_context_create(ctx_id, ctx_flags, vkr_state.cbs->retire_fence, nlen,
++                            name);
+    if (!ctx)
+       return false;
+ 
+diff -r a/src/virglrenderer.c b/src/virglrenderer.c
+--- a/src/virglrenderer.c	1970-01-01 01:00:01.000000000 +0100
++++ b/src/virglrenderer.c	2026-12-25 04:40:16.670969159 +0100
+@@ -222,10 +222,18 @@
+    if (ctx_id == 0)
+       return EINVAL;
+ 
++   const uint32_t supported_flags =
++      VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK |
++      VIRGL_RENDERER_CONTEXT_FLAG_GLOBAL_RESOURCE_IDS;
++
+    /* unsupported flags */
+-   if (ctx_flags & ~VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK)
++   if (ctx_flags & ~supported_flags)
+       return EINVAL;
+ 
++   if ((ctx_flags & VIRGL_RENDERER_CONTEXT_FLAG_GLOBAL_RESOURCE_IDS) &&
++       capset_id != VIRTGPU_DRM_CAPSET_VENUS)
++      return EINVAL;
++
+    ctx = virgl_context_lookup(ctx_id);
+    if (ctx) {
+       return ctx->capset_id == capset_id ? 0 : EINVAL;
+diff -r a/src/virglrenderer.h b/src/virglrenderer.h
+--- a/src/virglrenderer.h	1970-01-01 01:00:01.000000000 +0100
++++ b/src/virglrenderer.h	2026-12-25 04:40:16.671299460 +0100
+@@ -390,6 +390,8 @@
+ VIRGL_EXPORT int virgl_renderer_execute(void *execute_args, uint32_t execute_size);
+ 
+ #define VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK 0xff
++/* Venus-only: resource ids are globally unique across contexts. */
++#define VIRGL_RENDERER_CONTEXT_FLAG_GLOBAL_RESOURCE_IDS (1u << 8)
+ 
+ VIRGL_EXPORT int virgl_renderer_context_create_with_flags(uint32_t ctx_id,
+                                                           uint32_t ctx_flags,

@@ -1,0 +1,2008 @@
+diff --git a/hw/display/virtio-gpu-base.c b/hw/display/virtio-gpu-base.c
+index 270fbaae10..3eef0f3f0c 100644
+--- a/hw/display/virtio-gpu-base.c
++++ b/hw/display/virtio-gpu-base.c
+@@ -35,6 +35,12 @@ virtio_gpu_base_reset(VirtIOGPUBase *g)
+         g->scanout[i].x = 0;
+         g->scanout[i].y = 0;
+         g->scanout[i].ds = NULL;
++
++        /*
++         * virtio-vga now uses VGA again. Its mode can be unchanged while
++         * the virtio scanout has replaced the console's display surface.
++         */
++        qemu_console_hw_invalidate(g->scanout[i].con);
+     }
+ }
+ 
+diff --git a/hw/display/virtio-gpu-udmabuf.c b/hw/display/virtio-gpu-udmabuf.c
+index 5f08c855dd..ebcf210ded 100644
+--- a/hw/display/virtio-gpu-udmabuf.c
++++ b/hw/display/virtio-gpu-udmabuf.c
+@@ -202,7 +202,8 @@ static VGPUDMABuf
+                                   &offset, &fb->stride,
+                                   r->x, r->y, fb->width, fb->height,
+                                   qemu_pixman_to_drm_format(fb->format),
+-                                  DRM_FORMAT_MOD_INVALID, &res->dmabuf_fd,
++                                  /* This framebuffer path uses linear strides. */
++                                  DRM_FORMAT_MOD_LINEAR, &res->dmabuf_fd,
+                                   1, true, false);
+     dmabuf->scanout_id = scanout_id;
+     QTAILQ_INSERT_HEAD(&g->dmabuf.bufs, dmabuf, next);
+diff --git a/hw/display/virtio-gpu-virgl.c b/hw/display/virtio-gpu-virgl.c
+index 6e298f997d..2aa1a728b8 100644
+--- a/hw/display/virtio-gpu-virgl.c
++++ b/hw/display/virtio-gpu-virgl.c
+@@ -1261,6 +1261,8 @@ static void virtio_gpu_virgl_async_fence_bh(void *opaque)
+                 if (cmd->cmd_hdr.ctx_id != f->ctx_id) {
+                     continue;
+                 }
++            } else if (f->ctx_id != 0 || f->ring_idx != UINT32_MAX) {
++                continue;
+             }
+             virtio_gpu_ctrl_response_nodata(g, cmd, VIRTIO_GPU_RESP_OK_NODATA);
+             QTAILQ_REMOVE(&g->fenceq, cmd, next);
+diff --git a/include/ui/dmabuf.h b/include/ui/dmabuf.h
+index 3decdca497..14a3f53b55 100644
+--- a/include/ui/dmabuf.h
++++ b/include/ui/dmabuf.h
+@@ -36,6 +36,7 @@ uint32_t qemu_dmabuf_get_num_planes(QemuDmaBuf *dmabuf);
+ uint32_t qemu_dmabuf_get_fourcc(QemuDmaBuf *dmabuf);
+ uint64_t qemu_dmabuf_get_modifier(QemuDmaBuf *dmabuf);
+ uint32_t qemu_dmabuf_get_texture(QemuDmaBuf *dmabuf);
++uint32_t qemu_dmabuf_get_texture_target(QemuDmaBuf *dmabuf);
+ uint32_t qemu_dmabuf_get_x(QemuDmaBuf *dmabuf);
+ uint32_t qemu_dmabuf_get_y(QemuDmaBuf *dmabuf);
+ uint32_t qemu_dmabuf_get_backing_width(QemuDmaBuf *dmabuf);
+@@ -46,6 +47,7 @@ int32_t qemu_dmabuf_get_fence_fd(QemuDmaBuf *dmabuf);
+ bool qemu_dmabuf_get_allow_fences(QemuDmaBuf *dmabuf);
+ bool qemu_dmabuf_get_draw_submitted(QemuDmaBuf *dmabuf);
+ void qemu_dmabuf_set_texture(QemuDmaBuf *dmabuf, uint32_t texture);
++void qemu_dmabuf_set_texture_target(QemuDmaBuf *dmabuf, uint32_t target);
+ void qemu_dmabuf_set_fence_fd(QemuDmaBuf *dmabuf, int32_t fence_fd);
+ void qemu_dmabuf_set_sync(QemuDmaBuf *dmabuf, void *sync);
+ void qemu_dmabuf_set_draw_submitted(QemuDmaBuf *dmabuf, bool draw_submitted);
+diff --git a/include/ui/egl-helpers.h b/include/ui/egl-helpers.h
+index 405ddd9125..9e30911993 100644
+--- a/include/ui/egl-helpers.h
++++ b/include/ui/egl-helpers.h
+@@ -37,6 +37,8 @@ void egl_fb_read(DisplaySurface *dst, egl_fb *src);
+ void egl_fb_read_rect(DisplaySurface *dst, egl_fb *src, int x, int y, int w, int h);
+ 
+ void egl_texture_blit(QemuGLShader *gls, egl_fb *dst, egl_fb *src, bool flip);
++bool egl_external_texture_blit(QemuGLShader *gls, egl_fb *dst,
++                               QemuDmaBuf *dmabuf, bool flip);
+ void egl_texture_blend(QemuGLShader *gls, egl_fb *dst, egl_fb *src, bool flip,
+                        int x, int y, double scale_x, double scale_y);
+ 
+@@ -52,7 +54,7 @@ bool egl_dmabuf_export_texture(uint32_t tex_id, int *fd, EGLint *offset,
+                                EGLint *stride, EGLint *fourcc, int *num_planes,
+                                EGLuint64KHR *modifier);
+ 
+-void egl_dmabuf_import_texture(QemuDmaBuf *dmabuf);
++bool egl_dmabuf_import_texture(QemuDmaBuf *dmabuf, bool allow_external);
+ void egl_dmabuf_release_texture(QemuDmaBuf *dmabuf);
+ void egl_dmabuf_create_sync(QemuDmaBuf *dmabuf);
+ void egl_dmabuf_create_fence(QemuDmaBuf *dmabuf);
+diff --git a/include/ui/gtk.h b/include/ui/gtk.h
+index 5c9c34a069..89f2254662 100644
+--- a/include/ui/gtk.h
++++ b/include/ui/gtk.h
+@@ -51,6 +51,7 @@ typedef struct VirtualGfxConsole {
+     int glupdates;
+     int x, y, w, h;
+     egl_fb guest_fb;
++    egl_fb mailbox_fb;
+     egl_fb win_fb;
+     egl_fb cursor_fb;
+     int cursor_x;
+@@ -58,6 +59,9 @@ typedef struct VirtualGfxConsole {
+     bool y0_top;
+     bool scanout_mode;
+     bool has_dmabuf;
++    bool mailbox_valid;
++    bool mailbox_copy_pending;
++    QemuDmaBuf *mailbox_dmabuf;
+ #endif
+ } VirtualGfxConsole;
+ 
+@@ -160,6 +164,7 @@ extern bool gtk_use_gl_area;
+ /* ui/gtk.c */
+ void gd_update_windowsize(VirtualConsole *vc);
+ void gd_update_monitor_refresh_rate(VirtualConsole *vc, GtkWidget *widget);
++bool gd_gl_mailbox_update(VirtualConsole *vc);
+ void gd_hw_gl_flushed(void *vc);
+ 
+ /* ui/gtk-egl.c */
+diff --git a/include/ui/shader.h b/include/ui/shader.h
+index e82213263c..471a45ec93 100644
+--- a/include/ui/shader.h
++++ b/include/ui/shader.h
+@@ -4,6 +4,8 @@
+ typedef struct QemuGLShader QemuGLShader;
+ 
+ void qemu_gl_run_texture_blit(QemuGLShader *gls, bool flip);
++bool qemu_gl_run_external_texture_blit(QemuGLShader *gls, uint32_t texture,
++                                      const float crop[4]);
+ 
+ QemuGLShader *qemu_gl_init_shader(void);
+ void qemu_gl_fini_shader(QemuGLShader *gls);
+diff --git a/include/ui/spice-display.h b/include/ui/spice-display.h
+index a382553fa8..befd122b3b 100644
+--- a/include/ui/spice-display.h
++++ b/include/ui/spice-display.h
+@@ -40,6 +40,7 @@
+ #define MEMSLOT_GROUP_HOST  0
+ #define MEMSLOT_GROUP_GUEST 1
+ #define NUM_MEMSLOTS_GROUPS 2
++#define SPICE_GL_MAILBOX_SLOTS 2
+ 
+ /*
+  * Internal enum to differentiate between options for
+@@ -118,24 +119,29 @@ struct SimpleSpiceDisplay {
+ 
+ #ifdef HAVE_SPICE_GL
+     /* opengl rendering */
+-    QEMUBH *gl_unblock_bh;
+-    QEMUTimer *gl_unblock_timer;
++    QEMUBH *gl_draw_done_bh;
+     QemuGLShader *gls;
+-    GLuint gl_surface_mem_obj;
+     int gl_updates;
+     bool have_scanout;
+     bool have_surface;
+ 
+     QemuDmaBuf *guest_dmabuf;
++    QemuDmaBuf *mailbox_dmabuf;
+     bool guest_dmabuf_refresh;
+-    bool render_cursor;
++    bool mailbox_copy_pending;
++    bool mailbox_disable_pending;
++    int mailbox_active;
++    int mailbox_pending;
++    int scanout_x;
++    int scanout_y;
++    int scanout_width;
++    int scanout_height;
+ 
+     egl_fb guest_fb;
+-    egl_fb blit_fb;
++    egl_fb mailbox_fb[SPICE_GL_MAILBOX_SLOTS];
++    GLuint mailbox_mem_obj[SPICE_GL_MAILBOX_SLOTS];
+     egl_fb cursor_fb;
+     bool backing_y_0_top;
+-    bool blit_scanout_texture;
+-    bool new_scanout_texture;
+     bool have_hot;
+ #endif
+ };
+diff --git a/ui/console-gl.c b/ui/console-gl.c
+index d4b9017b53..f2220608d0 100644
+--- a/ui/console-gl.c
++++ b/ui/console-gl.c
+@@ -79,7 +79,6 @@ void surface_gl_create_texture(QemuGLShader *gls,
+ 
+     assert(map_format(surface_format(surface), &glformat, &gltype));
+     glGenTextures(1, &surface->texture);
+-    glEnable(GL_TEXTURE_2D);
+     glBindTexture(GL_TEXTURE_2D, surface->texture);
+     glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT,
+                   surface_stride(surface) / surface_bytes_per_pixel(surface));
+diff --git a/ui/dbus-listener.c b/ui/dbus-listener.c
+index 2e2f6ba418..8ebd93eafc 100644
+--- a/ui/dbus-listener.c
++++ b/ui/dbus-listener.c
+@@ -648,7 +648,9 @@ static void dbus_cursor_dmabuf(DisplayChangeListener *dcl,
+ 
+     ddl_discard_cursor_messages(ddl);
+ 
+-    egl_dmabuf_import_texture(dmabuf);
++    if (!egl_dmabuf_import_texture(dmabuf, false)) {
++        return;
++    }
+     texture = qemu_dmabuf_get_texture(dmabuf);
+     if (!texture) {
+         return;
+diff --git a/ui/dmabuf.c b/ui/dmabuf.c
+index 7433a268f0..805838d82a 100644
+--- a/ui/dmabuf.c
++++ b/ui/dmabuf.c
+@@ -20,6 +20,7 @@ struct QemuDmaBuf {
+     uint32_t  fourcc;
+     uint64_t  modifier;
+     uint32_t  texture;
++    uint32_t  texture_target;
+     uint32_t  x;
+     uint32_t  y;
+     uint32_t  backing_width;
+@@ -173,6 +174,13 @@ uint32_t qemu_dmabuf_get_texture(QemuDmaBuf *dmabuf)
+     return dmabuf->texture;
+ }
+ 
++uint32_t qemu_dmabuf_get_texture_target(QemuDmaBuf *dmabuf)
++{
++    assert(dmabuf != NULL);
++
++    return dmabuf->texture_target;
++}
++
+ uint32_t qemu_dmabuf_get_x(QemuDmaBuf *dmabuf)
+ {
+     assert(dmabuf != NULL);
+@@ -242,6 +250,12 @@ void qemu_dmabuf_set_texture(QemuDmaBuf *dmabuf, uint32_t texture)
+     dmabuf->texture = texture;
+ }
+ 
++void qemu_dmabuf_set_texture_target(QemuDmaBuf *dmabuf, uint32_t target)
++{
++    assert(dmabuf != NULL);
++    dmabuf->texture_target = target;
++}
++
+ void qemu_dmabuf_set_fence_fd(QemuDmaBuf *dmabuf, int32_t fence_fd)
+ {
+     assert(dmabuf != NULL);
+diff --git a/ui/egl-headless.c b/ui/egl-headless.c
+index ba27efcf4c..d0a51df66f 100644
+--- a/ui/egl-headless.c
++++ b/ui/egl-headless.c
+@@ -88,7 +88,9 @@ static void egl_scanout_dmabuf(DisplayChangeListener *dcl,
+ {
+     uint32_t width, height, texture;
+ 
+-    egl_dmabuf_import_texture(dmabuf);
++    if (!egl_dmabuf_import_texture(dmabuf, false)) {
++        return;
++    }
+     texture = qemu_dmabuf_get_texture(dmabuf);
+     if (!texture) {
+         return;
+@@ -109,7 +111,9 @@ static void egl_cursor_dmabuf(DisplayChangeListener *dcl,
+     egl_dpy *edpy = container_of(dcl, egl_dpy, dcl);
+ 
+     if (dmabuf) {
+-        egl_dmabuf_import_texture(dmabuf);
++        if (!egl_dmabuf_import_texture(dmabuf, false)) {
++            return;
++        }
+         texture = qemu_dmabuf_get_texture(dmabuf);
+         if (!texture) {
+             return;
+diff --git a/ui/egl-helpers.c b/ui/egl-helpers.c
+index d689f187c4..e470a10ae1 100644
+--- a/ui/egl-helpers.c
++++ b/ui/egl-helpers.c
+@@ -197,7 +197,6 @@ void egl_texture_blit(QemuGLShader *gls, egl_fb *dst, egl_fb *src, bool flip)
+ {
+     glBindFramebuffer(GL_FRAMEBUFFER_EXT, dst->framebuffer);
+     glViewport(0, 0, dst->width, dst->height);
+-    glEnable(GL_TEXTURE_2D);
+     glBindTexture(GL_TEXTURE_2D, src->texture);
+     qemu_gl_run_texture_blit(gls, flip);
+ }
+@@ -213,7 +212,6 @@ void egl_texture_blend(QemuGLShader *gls, egl_fb *dst, egl_fb *src, bool flip,
+     } else {
+         glViewport(x, dst->height - h - y, w, h);
+     }
+-    glEnable(GL_TEXTURE_2D);
+     glBindTexture(GL_TEXTURE_2D, src->texture);
+     glEnable(GL_BLEND);
+     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+@@ -323,7 +321,115 @@ bool egl_dmabuf_export_texture(uint32_t tex_id, int *fd, EGLint *offset,
+     return true;
+ }
+ 
+-void egl_dmabuf_import_texture(QemuDmaBuf *dmabuf)
++bool egl_external_texture_blit(QemuGLShader *gls, egl_fb *dst,
++                               QemuDmaBuf *dmabuf, bool flip)
++{
++    uint32_t bw = qemu_dmabuf_get_backing_width(dmabuf);
++    uint32_t bh = qemu_dmabuf_get_backing_height(dmabuf);
++    uint32_t x = qemu_dmabuf_get_x(dmabuf);
++    uint32_t y = qemu_dmabuf_get_y(dmabuf);
++    uint32_t w = qemu_dmabuf_get_width(dmabuf);
++    uint32_t h = qemu_dmabuf_get_height(dmabuf);
++    GLint read_fb, draw_fb, viewport[4];
++    GLenum status;
++    GLenum gl_error;
++    float crop[4];
++    bool ok;
++
++    if (!gls || !bw || !bh || x >= bw || y >= bh ||
++        !w || !h || w > bw - x || h > bh - y) {
++        error_report("egl: invalid external DMA-BUF scanout/crop");
++        return false;
++    }
++
++    while ((gl_error = glGetError()) != GL_NO_ERROR) {
++        error_report("egl: pre-existing GL error 0x%x before external "
++                     "DMA-BUF mailbox copy", gl_error);
++    }
++
++    crop[0] = (float)x / bw;
++    crop[1] = (float)y / bh;
++    crop[2] = (float)w / bw;
++    crop[3] = (float)h / bh;
++    if (flip) {
++        crop[1] += crop[3];
++        crop[3] = -crop[3];
++    }
++
++    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fb);
++    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw_fb);
++    glGetIntegerv(GL_VIEWPORT, viewport);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst->framebuffer);
++    status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
++    if (status != GL_FRAMEBUFFER_COMPLETE) {
++        error_report("egl: external DMA-BUF mailbox framebuffer incomplete "
++                     "(0x%x)", status);
++        ok = false;
++    } else {
++        glViewport(0, 0, dst->width, dst->height);
++        ok = qemu_gl_run_external_texture_blit(gls,
++                                              qemu_dmabuf_get_texture(dmabuf),
++                                              crop);
++    }
++    glBindFramebuffer(GL_READ_FRAMEBUFFER, read_fb);
++    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw_fb);
++    glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
++    return ok;
++}
++
++static bool egl_dmabuf_texture_target(QemuDmaBuf *dmabuf, bool allow_external,
++                                      GLenum *target)
++{
++    uint64_t modifier = qemu_dmabuf_get_modifier(dmabuf);
++    uint32_t fourcc = qemu_dmabuf_get_fourcc(dmabuf);
++    g_autofree EGLuint64KHR *modifiers = NULL;
++    g_autofree EGLBoolean *external_only = NULL;
++    EGLint count, i;
++
++    *target = GL_TEXTURE_2D;
++    /* INVALID is implementation-defined, not a synonym for linear. */
++    if (modifier == DRM_FORMAT_MOD_INVALID ||
++        !epoxy_has_egl_extension(qemu_egl_display,
++                                "EGL_EXT_image_dma_buf_import_modifiers")) {
++        return true;
++    }
++
++    if (!eglQueryDmaBufModifiersEXT(qemu_egl_display, fourcc, 0, NULL, NULL,
++                                    &count)) {
++        error_report("egl: querying DMA-BUF modifiers for fourcc 0x%x failed: "
++                     "%s", fourcc, qemu_egl_get_error_string());
++        return false;
++    }
++    modifiers = g_new(EGLuint64KHR, count);
++    external_only = g_new(EGLBoolean, count);
++    if (!eglQueryDmaBufModifiersEXT(qemu_egl_display, fourcc, count,
++                                    modifiers, external_only, &count)) {
++        error_report("egl: querying DMA-BUF modifier targets failed: %s",
++                     qemu_egl_get_error_string());
++        return false;
++    }
++    for (i = 0; i < count; i++) {
++        if (modifiers[i] != modifier) {
++            continue;
++        }
++        if (!external_only[i]) {
++            return true;
++        }
++        if (!allow_external) {
++            error_report("egl: DMA-BUF fourcc 0x%x modifier 0x%" PRIx64
++                         " requires an external texture; consumer requires "
++                         "a 2D framebuffer texture", fourcc, modifier);
++            return false;
++        }
++        *target = GL_TEXTURE_EXTERNAL_OES;
++        return true;
++    }
++    error_report("egl: unsupported DMA-BUF fourcc 0x%x modifier 0x%" PRIx64,
++                 fourcc, modifier);
++    return false;
++}
++
++bool egl_dmabuf_import_texture(QemuDmaBuf *dmabuf, bool allow_external)
+ {
+     EGLImageKHR image = EGL_NO_IMAGE_KHR;
+     EGLint attrs[64];
+@@ -335,6 +441,8 @@ void egl_dmabuf_import_texture(QemuDmaBuf *dmabuf)
+     const uint32_t *offsets = qemu_dmabuf_get_offsets(dmabuf, &noffsets);
+     const uint32_t *strides = qemu_dmabuf_get_strides(dmabuf, &nstrides);
+     uint32_t num_planes = qemu_dmabuf_get_num_planes(dmabuf);
++    GLenum target, gl_error;
++    bool failed = false;
+ 
+     EGLint fd_attrs[] = {
+         EGL_DMA_BUF_PLANE0_FD_EXT,
+@@ -368,7 +476,20 @@ void egl_dmabuf_import_texture(QemuDmaBuf *dmabuf)
+     };
+ 
+     if (texture != 0) {
+-        return;
++        if (!allow_external &&
++            qemu_dmabuf_get_texture_target(dmabuf) != GL_TEXTURE_2D) {
++            error_report("egl: consumer requires a 2D texture but cached "
++                         "DMA-BUF texture uses an external target");
++            return false;
++        }
++        return true;
++    }
++    if (!egl_dmabuf_texture_target(dmabuf, allow_external, &target)) {
++        return false;
++    }
++    while ((gl_error = glGetError()) != GL_NO_ERROR) {
++        error_report("egl: pre-existing GL error 0x%x before DMA-BUF "
++                     "texture import", gl_error);
+     }
+ 
+     assert(nfds >= num_planes);
+@@ -405,18 +526,34 @@ void egl_dmabuf_import_texture(QemuDmaBuf *dmabuf)
+                               EGL_LINUX_DMA_BUF_EXT,
+                               NULL, attrs);
+     if (image == EGL_NO_IMAGE_KHR) {
+-        error_report("eglCreateImageKHR failed");
+-        return;
++        error_report("egl: DMA-BUF eglCreateImageKHR failed: %s",
++                     qemu_egl_get_error_string());
++        return false;
+     }
+ 
+     glGenTextures(1, &texture);
+-    qemu_dmabuf_set_texture(dmabuf, texture);
+-    glBindTexture(GL_TEXTURE_2D, texture);
+-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    glBindTexture(target, texture);
++    glTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++    glTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++    if (target == GL_TEXTURE_EXTERNAL_OES) {
++        glTexParameteri(target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++        glTexParameteri(target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++    }
+ 
+-    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, (GLeglImageOES)image);
++    glEGLImageTargetTexture2DOES(target, (GLeglImageOES)image);
+     eglDestroyImageKHR(qemu_egl_display, image);
++    while ((gl_error = glGetError()) != GL_NO_ERROR) {
++        error_report("egl: DMA-BUF texture import target 0x%x GL error 0x%x",
++                     target, gl_error);
++        failed = true;
++    }
++    if (failed) {
++        glDeleteTextures(1, &texture);
++        return false;
++    }
++    qemu_dmabuf_set_texture(dmabuf, texture);
++    qemu_dmabuf_set_texture_target(dmabuf, target);
++    return true;
+ }
+ 
+ void egl_dmabuf_release_texture(QemuDmaBuf *dmabuf)
+@@ -430,6 +567,7 @@ void egl_dmabuf_release_texture(QemuDmaBuf *dmabuf)
+ 
+     glDeleteTextures(1, &texture);
+     qemu_dmabuf_set_texture(dmabuf, 0);
++    qemu_dmabuf_set_texture_target(dmabuf, 0);
+ }
+ 
+ void egl_dmabuf_create_sync(QemuDmaBuf *dmabuf)
+diff --git a/ui/gtk-egl.c b/ui/gtk-egl.c
+index adc81f34b1..3475ec7ed7 100644
+--- a/ui/gtk-egl.c
++++ b/ui/gtk-egl.c
+@@ -35,6 +35,10 @@ static void gtk_egl_set_scanout_mode(VirtualConsole *vc, bool scanout)
+         eglMakeCurrent(qemu_egl_display, vc->gfx.esurface,
+                        vc->gfx.esurface, vc->gfx.ectx);
+         egl_fb_destroy(&vc->gfx.guest_fb);
++        vc->gfx.guest_fb.dmabuf = NULL;
++        vc->gfx.guest_fb.texture = 0;
++        egl_fb_destroy(&vc->gfx.mailbox_fb);
++        vc->gfx.mailbox_valid = false;
+         if (vc->gfx.surface) {
+             surface_gl_destroy_texture(vc->gfx.gls, vc->gfx.ds);
+             surface_gl_create_texture(vc->gfx.gls, vc->gfx.ds);
+@@ -66,10 +70,6 @@ void gd_egl_init(VirtualConsole *vc)
+ void gd_egl_draw(VirtualConsole *vc)
+ {
+     GdkWindow *window;
+-#ifdef CONFIG_GBM
+-    QemuDmaBuf *dmabuf = vc->gfx.guest_fb.dmabuf;
+-    int fence_fd;
+-#endif
+     int ww, wh, pw, ph, gs;
+ 
+     if (!vc->gfx.gls || !vc->gfx.ds) {
+@@ -84,16 +84,9 @@ void gd_egl_draw(VirtualConsole *vc)
+     ph = wh * gs;
+ 
+     if (vc->gfx.scanout_mode) {
+-#ifdef CONFIG_GBM
+-        if (dmabuf) {
+-            if (!qemu_dmabuf_get_draw_submitted(dmabuf)) {
+-                return;
+-            } else {
+-                qemu_dmabuf_set_draw_submitted(dmabuf, false);
+-            }
+-            qemu_console_hw_gl_block(vc->gfx.dcl.con, true);
++        if (vc->gfx.guest_fb.dmabuf && !vc->gfx.mailbox_valid) {
++            return;
+         }
+-#endif
+         gd_egl_scanout_flush(&vc->gfx.dcl, 0, 0, vc->gfx.w, vc->gfx.h);
+ 
+         gd_update_scale(vc, ww, wh,
+@@ -101,17 +94,6 @@ void gd_egl_draw(VirtualConsole *vc)
+                         surface_height(vc->gfx.ds));
+ 
+         glFlush();
+-#ifdef CONFIG_GBM
+-        if (dmabuf) {
+-            egl_dmabuf_create_fence(dmabuf);
+-            fence_fd = qemu_dmabuf_get_fence_fd(dmabuf);
+-            if (fence_fd >= 0) {
+-                qemu_set_fd_handler(fence_fd, gd_hw_gl_flushed, NULL, vc);
+-                return;
+-            }
+-            qemu_console_hw_gl_block(vc->gfx.dcl.con, false);
+-        }
+-#endif
+     } else {
+         eglMakeCurrent(qemu_egl_display, vc->gfx.esurface,
+                        vc->gfx.esurface, vc->gfx.ectx);
+@@ -171,12 +153,6 @@ void gd_egl_refresh(DisplayChangeListener *dcl)
+ #endif
+     }
+ 
+-    if (vc->gfx.guest_fb.dmabuf &&
+-        qemu_dmabuf_get_draw_submitted(vc->gfx.guest_fb.dmabuf)) {
+-        gd_egl_draw(vc);
+-        return;
+-    }
+-
+     qemu_console_hw_update(dcl->con);
+ 
+     if (vc->gfx.glupdates) {
+@@ -258,6 +234,9 @@ void gd_egl_scanout_texture(DisplayChangeListener *dcl,
+                    vc->gfx.esurface, vc->gfx.ectx);
+ 
+     gtk_egl_set_scanout_mode(vc, true);
++    vc->gfx.guest_fb.dmabuf = NULL;
++    egl_fb_destroy(&vc->gfx.mailbox_fb);
++    vc->gfx.mailbox_valid = false;
+     egl_fb_setup_for_tex(&vc->gfx.guest_fb, backing_width, backing_height,
+                          backing_id, false);
+ }
+@@ -270,10 +249,19 @@ void gd_egl_scanout_dmabuf(DisplayChangeListener *dcl,
+     uint32_t x, y, width, height, backing_width, backing_height, texture;
+     bool y0_top;
+ 
++    if (!vc->gfx.esurface) {
++        gd_egl_init(vc);
++        if (!vc->gfx.esurface) {
++            return;
++        }
++    }
+     eglMakeCurrent(qemu_egl_display, vc->gfx.esurface,
+                    vc->gfx.esurface, vc->gfx.ectx);
+ 
+-    egl_dmabuf_import_texture(dmabuf);
++    if (!egl_dmabuf_import_texture(dmabuf, true)) {
++        gtk_egl_set_scanout_mode(vc, false);
++        return;
++    }
+     texture = qemu_dmabuf_get_texture(dmabuf);
+     if (!texture) {
+         return;
+@@ -287,8 +275,33 @@ void gd_egl_scanout_dmabuf(DisplayChangeListener *dcl,
+     backing_height = qemu_dmabuf_get_backing_height(dmabuf);
+     y0_top = qemu_dmabuf_get_y0_top(dmabuf);
+ 
+-    gd_egl_scanout_texture(dcl, texture, y0_top, backing_width, backing_height,
+-                           x, y, width, height, NULL);
++    if (qemu_dmabuf_get_texture_target(dmabuf) == GL_TEXTURE_EXTERNAL_OES) {
++        if (!qemu_dmabuf_get_allow_fences(dmabuf)) {
++            error_report("gtk: external DMA-BUF scanout requires producer "
++                         "fences for the GPU mailbox copy");
++            gtk_egl_set_scanout_mode(vc, false);
++            return;
++        }
++        if (!vc->gfx.gls) {
++            vc->gfx.gls = qemu_gl_init_shader();
++        }
++        vc->gfx.x = x;
++        vc->gfx.y = y;
++        vc->gfx.w = width;
++        vc->gfx.h = height;
++        vc->gfx.y0_top = y0_top;
++        gtk_egl_set_scanout_mode(vc, true);
++        egl_fb_destroy(&vc->gfx.guest_fb);
++        egl_fb_destroy(&vc->gfx.mailbox_fb);
++        vc->gfx.mailbox_valid = false;
++        /* External textures may be sampled, never attached to a framebuffer. */
++        vc->gfx.guest_fb.width = backing_width;
++        vc->gfx.guest_fb.height = backing_height;
++        vc->gfx.guest_fb.texture = texture;
++    } else {
++        gd_egl_scanout_texture(dcl, texture, y0_top, backing_width, backing_height,
++                               x, y, width, height, NULL);
++    }
+ 
+     if (qemu_dmabuf_get_allow_fences(dmabuf)) {
+         vc->gfx.guest_fb.dmabuf = dmabuf;
+@@ -305,7 +318,9 @@ void gd_egl_cursor_dmabuf(DisplayChangeListener *dcl,
+     uint32_t backing_width, backing_height, texture;
+ 
+     if (dmabuf) {
+-        egl_dmabuf_import_texture(dmabuf);
++        if (!egl_dmabuf_import_texture(dmabuf, false)) {
++            return;
++        }
+         texture = qemu_dmabuf_get_texture(dmabuf);
+         if (!texture) {
+             return;
+@@ -340,13 +355,20 @@ void gd_egl_scanout_flush(DisplayChangeListener *dcl,
+     int pw_widget, ph_widget, pw_surface, ph_surface;
+     int ww_widget, wh_widget, ww_surface, wh_surface;
+     int fbw, fbh;
++    egl_fb *scanout_fb = &vc->gfx.guest_fb;
+ 
+     if (!vc->gfx.scanout_mode) {
+         return;
+     }
+-    if (!vc->gfx.guest_fb.framebuffer) {
++    if (!vc->gfx.guest_fb.framebuffer && !vc->gfx.guest_fb.dmabuf) {
+         return;
+     }
++    if (vc->gfx.guest_fb.dmabuf) {
++        if (!vc->gfx.mailbox_valid) {
++            return;
++        }
++        scanout_fb = &vc->gfx.mailbox_fb;
++    }
+ 
+     eglMakeCurrent(qemu_egl_display, vc->gfx.esurface,
+                    vc->gfx.esurface, vc->gfx.ectx);
+@@ -379,21 +401,15 @@ void gd_egl_scanout_flush(DisplayChangeListener *dcl,
+     egl_fb_setup_default(&vc->gfx.win_fb, pw_surface, ph_surface,
+                          px_offset, py_offset);
+     if (vc->gfx.cursor_fb.texture) {
+-        egl_texture_blit(vc->gfx.gls, &vc->gfx.win_fb, &vc->gfx.guest_fb,
++        egl_texture_blit(vc->gfx.gls, &vc->gfx.win_fb, scanout_fb,
+                          vc->gfx.y0_top);
+         egl_texture_blend(vc->gfx.gls, &vc->gfx.win_fb, &vc->gfx.cursor_fb,
+                           vc->gfx.y0_top,
+                           vc->gfx.cursor_x, vc->gfx.cursor_y,
+                           vc->gfx.scale_x, vc->gfx.scale_y);
+     } else {
+-        egl_fb_blit(&vc->gfx.win_fb, &vc->gfx.guest_fb, !vc->gfx.y0_top);
+-    }
+-
+-#ifdef CONFIG_GBM
+-    if (vc->gfx.guest_fb.dmabuf) {
+-        egl_dmabuf_create_sync(vc->gfx.guest_fb.dmabuf);
++        egl_fb_blit(&vc->gfx.win_fb, scanout_fb, !vc->gfx.y0_top);
+     }
+-#endif
+ 
+     eglSwapBuffers(qemu_egl_display, vc->gfx.esurface);
+ }
+@@ -404,9 +420,10 @@ void gd_egl_flush(DisplayChangeListener *dcl,
+     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
+     GtkWidget *area = vc->gfx.drawing_area;
+ 
+-    if (vc->gfx.guest_fb.dmabuf &&
+-        !qemu_dmabuf_get_draw_submitted(vc->gfx.guest_fb.dmabuf)) {
+-        qemu_dmabuf_set_draw_submitted(vc->gfx.guest_fb.dmabuf, true);
++    if (vc->gfx.guest_fb.dmabuf) {
++        eglMakeCurrent(qemu_egl_display, vc->gfx.esurface,
++                       vc->gfx.esurface, vc->gfx.ectx);
++        gd_gl_mailbox_update(vc);
+         gtk_egl_set_scanout_mode(vc, true);
+     }
+ 
+diff --git a/ui/gtk-gl-area.c b/ui/gtk-gl-area.c
+index 29497019ee..be3980aa80 100644
+--- a/ui/gtk-gl-area.c
++++ b/ui/gtk-gl-area.c
+@@ -9,6 +9,7 @@
+ 
+ #include "qemu/osdep.h"
+ #include "qemu/main-loop.h"
++#include "qemu/error-report.h"
+ 
+ #include "trace.h"
+ 
+@@ -28,6 +29,10 @@ static void gtk_gl_area_set_scanout_mode(VirtualConsole *vc, bool scanout)
+     if (!vc->gfx.scanout_mode) {
+         gtk_gl_area_make_current(GTK_GL_AREA(vc->gfx.drawing_area));
+         egl_fb_destroy(&vc->gfx.guest_fb);
++        vc->gfx.guest_fb.dmabuf = NULL;
++        vc->gfx.guest_fb.texture = 0;
++        egl_fb_destroy(&vc->gfx.mailbox_fb);
++        vc->gfx.mailbox_valid = false;
+         if (vc->gfx.surface) {
+             surface_gl_destroy_texture(vc->gfx.gls, vc->gfx.ds);
+             surface_gl_create_texture(vc->gfx.gls, vc->gfx.ds);
+@@ -39,9 +44,7 @@ static void gtk_gl_area_set_scanout_mode(VirtualConsole *vc, bool scanout)
+ 
+ void gd_gl_area_draw(VirtualConsole *vc)
+ {
+-#ifdef CONFIG_GBM
+-    QemuDmaBuf *dmabuf = vc->gfx.guest_fb.dmabuf;
+-#endif
++    egl_fb *scanout_fb = &vc->gfx.guest_fb;
+     int pw, ph, gs, y1, y2;
+     int ww, wh;
+     int ww_surface, wh_surface;
+@@ -75,22 +78,18 @@ void gd_gl_area_draw(VirtualConsole *vc)
+     }
+ 
+     if (vc->gfx.scanout_mode) {
+-        if (!vc->gfx.guest_fb.framebuffer) {
++        if (!vc->gfx.guest_fb.framebuffer && !vc->gfx.guest_fb.dmabuf) {
+             return;
+         }
+ 
+-#ifdef CONFIG_GBM
+-        if (dmabuf) {
+-            if (!qemu_dmabuf_get_draw_submitted(dmabuf)) {
++        if (vc->gfx.guest_fb.dmabuf) {
++            if (!vc->gfx.mailbox_valid) {
+                 return;
+-            } else {
+-                qemu_dmabuf_set_draw_submitted(dmabuf, false);
+             }
+-            qemu_console_hw_gl_block(vc->gfx.dcl.con, true);
++            scanout_fb = &vc->gfx.mailbox_fb;
+         }
+-#endif
+ 
+-        glBindFramebuffer(GL_READ_FRAMEBUFFER, vc->gfx.guest_fb.framebuffer);
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, scanout_fb->framebuffer);
+         /* GtkGLArea sets GL_DRAW_FRAMEBUFFER for us */
+ 
+         if (wx_offset > 0) {
+@@ -117,24 +116,7 @@ void gd_gl_area_draw(VirtualConsole *vc)
+                           wx_offset * gs, wy_offset * gs,
+                           (ww - wx_offset) * gs, (wh - wy_offset) * gs,
+                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
+-#ifdef CONFIG_GBM
+-        if (dmabuf) {
+-            egl_dmabuf_create_sync(dmabuf);
+-        }
+-#endif
+         glFlush();
+-#ifdef CONFIG_GBM
+-        if (dmabuf) {
+-            int fence_fd;
+-            egl_dmabuf_create_fence(dmabuf);
+-            fence_fd = qemu_dmabuf_get_fence_fd(dmabuf);
+-            if (fence_fd >= 0) {
+-                qemu_set_fd_handler(fence_fd, gd_hw_gl_flushed, NULL, vc);
+-                return;
+-            }
+-            qemu_console_hw_gl_block(vc->gfx.dcl.con, false);
+-        }
+-#endif
+     } else {
+         gtk_gl_area_make_current(GTK_GL_AREA(vc->gfx.drawing_area));
+ 
+@@ -309,6 +291,9 @@ void gd_gl_area_scanout_texture(DisplayChangeListener *dcl,
+     }
+ 
+     gtk_gl_area_set_scanout_mode(vc, true);
++    vc->gfx.guest_fb.dmabuf = NULL;
++    egl_fb_destroy(&vc->gfx.mailbox_fb);
++    vc->gfx.mailbox_valid = false;
+     egl_fb_setup_for_tex(&vc->gfx.guest_fb, backing_width, backing_height,
+                          backing_id, false);
+ }
+@@ -325,9 +310,9 @@ void gd_gl_area_scanout_flush(DisplayChangeListener *dcl,
+ {
+     VirtualConsole *vc = container_of(dcl, VirtualConsole, gfx.dcl);
+ 
+-    if (vc->gfx.guest_fb.dmabuf &&
+-        !qemu_dmabuf_get_draw_submitted(vc->gfx.guest_fb.dmabuf)) {
+-        qemu_dmabuf_set_draw_submitted(vc->gfx.guest_fb.dmabuf, true);
++    if (vc->gfx.guest_fb.dmabuf) {
++        gtk_gl_area_make_current(GTK_GL_AREA(vc->gfx.drawing_area));
++        gd_gl_mailbox_update(vc);
+         gtk_gl_area_set_scanout_mode(vc, true);
+     }
+     gtk_gl_area_queue_render(GTK_GL_AREA(vc->gfx.drawing_area));
+@@ -342,7 +327,10 @@ void gd_gl_area_scanout_dmabuf(DisplayChangeListener *dcl,
+     bool y0_top;
+ 
+     gtk_gl_area_make_current(GTK_GL_AREA(vc->gfx.drawing_area));
+-    egl_dmabuf_import_texture(dmabuf);
++    if (!egl_dmabuf_import_texture(dmabuf, true)) {
++        gtk_gl_area_set_scanout_mode(vc, false);
++        return;
++    }
+     texture = qemu_dmabuf_get_texture(dmabuf);
+     if (!texture) {
+         return;
+@@ -356,9 +344,34 @@ void gd_gl_area_scanout_dmabuf(DisplayChangeListener *dcl,
+     backing_height = qemu_dmabuf_get_backing_height(dmabuf);
+     y0_top = qemu_dmabuf_get_y0_top(dmabuf);
+ 
+-    gd_gl_area_scanout_texture(dcl, texture, y0_top,
+-                               backing_width, backing_height,
+-                               x, y, width, height, NULL);
++    if (qemu_dmabuf_get_texture_target(dmabuf) == GL_TEXTURE_EXTERNAL_OES) {
++        if (!qemu_dmabuf_get_allow_fences(dmabuf)) {
++            error_report("gtk: external DMA-BUF scanout requires producer "
++                         "fences for the GPU mailbox copy");
++            gtk_gl_area_set_scanout_mode(vc, false);
++            return;
++        }
++        if (!vc->gfx.gls) {
++            vc->gfx.gls = qemu_gl_init_shader();
++        }
++        vc->gfx.x = x;
++        vc->gfx.y = y;
++        vc->gfx.w = width;
++        vc->gfx.h = height;
++        vc->gfx.y0_top = y0_top;
++        gtk_gl_area_set_scanout_mode(vc, true);
++        egl_fb_destroy(&vc->gfx.guest_fb);
++        egl_fb_destroy(&vc->gfx.mailbox_fb);
++        vc->gfx.mailbox_valid = false;
++        /* External textures may be sampled, never attached to a framebuffer. */
++        vc->gfx.guest_fb.width = backing_width;
++        vc->gfx.guest_fb.height = backing_height;
++        vc->gfx.guest_fb.texture = texture;
++    } else {
++        gd_gl_area_scanout_texture(dcl, texture, y0_top,
++                                   backing_width, backing_height,
++                                   x, y, width, height, NULL);
++    }
+ 
+     if (qemu_dmabuf_get_allow_fences(dmabuf)) {
+         vc->gfx.guest_fb.dmabuf = dmabuf;
+diff --git a/ui/gtk.c b/ui/gtk.c
+index 7078d89d67..eadfa899e9 100644
+--- a/ui/gtk.c
++++ b/ui/gtk.c
+@@ -597,17 +597,78 @@ static void gd_gl_release_dmabuf(DisplayChangeListener *dcl,
+ #endif
+ }
+ 
++bool gd_gl_mailbox_update(VirtualConsole *vc)
++{
++#ifdef CONFIG_GBM
++    QemuDmaBuf *dmabuf = vc->gfx.guest_fb.dmabuf;
++    int fence_fd;
++    int width, height;
++    bool copied = true;
++
++    if (!dmabuf) {
++        return false;
++    }
++
++    /* renderer_blocked prevents another virtio-gpu flush reaching here. */
++    assert(!vc->gfx.mailbox_copy_pending);
++
++    width = qemu_dmabuf_get_width(dmabuf);
++    height = qemu_dmabuf_get_height(dmabuf);
++    if (vc->gfx.mailbox_fb.width != width ||
++        vc->gfx.mailbox_fb.height != height) {
++        egl_fb_destroy(&vc->gfx.mailbox_fb);
++        egl_fb_setup_new_tex(&vc->gfx.mailbox_fb, width, height);
++    }
++
++    /* Preserve orientation; the draw path applies y0_top. */
++    if (qemu_dmabuf_get_texture_target(dmabuf) == GL_TEXTURE_EXTERNAL_OES) {
++        copied = egl_external_texture_blit(vc->gfx.gls, &vc->gfx.mailbox_fb,
++                                           dmabuf, false);
++    } else {
++        egl_fb_blit(&vc->gfx.mailbox_fb, &vc->gfx.guest_fb, false);
++    }
++    egl_dmabuf_create_sync(dmabuf);
++
++    /* Hold the producer only until the private copy consumed the source. */
++    qemu_console_hw_gl_block(vc->gfx.dcl.con, true);
++    vc->gfx.mailbox_copy_pending = true;
++    vc->gfx.mailbox_dmabuf = dmabuf;
++    vc->gfx.mailbox_valid = copied;
++    glFlush();
++    egl_dmabuf_create_fence(dmabuf);
++    fence_fd = qemu_dmabuf_get_fence_fd(dmabuf);
++    if (fence_fd >= 0) {
++        qemu_set_fd_handler(fence_fd, gd_hw_gl_flushed, NULL, vc);
++    } else {
++        /* A synchronous fallback is required for producer ordering. */
++        warn_report("gtk: GPU mailbox synchronization uses the synchronous "
++                    "glFinish fallback because no native producer-release "
++                    "fence FD was created");
++        glFinish();
++        vc->gfx.mailbox_copy_pending = false;
++        vc->gfx.mailbox_dmabuf = NULL;
++        qemu_console_hw_gl_block(vc->gfx.dcl.con, false);
++    }
++    return copied;
++#else
++    return false;
++#endif
++}
++
+ void gd_hw_gl_flushed(void *vcon)
+ {
+     VirtualConsole *vc = vcon;
+-    QemuDmaBuf *dmabuf = vc->gfx.guest_fb.dmabuf;
++    QemuDmaBuf *dmabuf = vc->gfx.mailbox_dmabuf;
+     int fence_fd;
+ 
++    assert(vc->gfx.mailbox_copy_pending);
+     fence_fd = qemu_dmabuf_get_fence_fd(dmabuf);
+     if (fence_fd >= 0) {
+         qemu_set_fd_handler(fence_fd, NULL, NULL, NULL);
+         close(fence_fd);
+         qemu_dmabuf_set_fence_fd(dmabuf, -1);
++        vc->gfx.mailbox_copy_pending = false;
++        vc->gfx.mailbox_dmabuf = NULL;
+         qemu_console_hw_gl_block(vc->gfx.dcl.con, false);
+     }
+ }
+@@ -2662,7 +2723,22 @@ static void gd_vc_free(void *p)
+             surface_gl_destroy_texture(vc->gfx.gls, vc->gfx.ds);
+             qemu_gl_fini_shader(vc->gfx.gls);
+         }
++        if (vc->gfx.mailbox_copy_pending) {
++            QemuDmaBuf *dmabuf = vc->gfx.mailbox_dmabuf;
++            int fence_fd = qemu_dmabuf_get_fence_fd(dmabuf);
++
++            if (fence_fd >= 0) {
++                qemu_set_fd_handler(fence_fd, NULL, NULL, NULL);
++                close(fence_fd);
++                qemu_dmabuf_set_fence_fd(dmabuf, -1);
++            }
++            glFinish();
++            vc->gfx.mailbox_copy_pending = false;
++            vc->gfx.mailbox_dmabuf = NULL;
++            qemu_console_hw_gl_block(vc->gfx.dcl.con, false);
++        }
+         egl_fb_destroy(&vc->gfx.guest_fb);
++        egl_fb_destroy(&vc->gfx.mailbox_fb);
+         egl_fb_destroy(&vc->gfx.win_fb);
+         egl_fb_destroy(&vc->gfx.cursor_fb);
+         if (vc->gfx.esurface) {
+diff --git a/ui/sdl2-gl.c b/ui/sdl2-gl.c
+index 1547ad2f6f..670b9fef0c 100644
+--- a/ui/sdl2-gl.c
++++ b/ui/sdl2-gl.c
+@@ -263,8 +263,7 @@ void sdl2_gl_scanout_dmabuf(DisplayChangeListener *dcl,
+     assert(scon->opengl);
+     SDL_GL_MakeCurrent(scon->real_window, scon->winctx);
+ 
+-    egl_dmabuf_import_texture(dmabuf);
+-    if (!qemu_dmabuf_get_texture(dmabuf)) {
++    if (!egl_dmabuf_import_texture(dmabuf, false)) {
+         fds = qemu_dmabuf_get_fds(dmabuf, NULL);
+         error_report("%s: failed fd=%d", __func__, fds ? fds[0] : -1);
+         return;
+diff --git a/ui/shader.c b/ui/shader.c
+index 76ee4c3278..8a84b0e57f 100644
+--- a/ui/shader.c
++++ b/ui/shader.c
+@@ -25,6 +25,7 @@
+  * THE SOFTWARE.
+  */
+ #include "qemu/osdep.h"
++#include "qemu/error-report.h"
+ #include <epoxy/gl.h>
+ #include "ui/shader.h"
+ 
+@@ -36,6 +37,10 @@ struct QemuGLShader {
+     GLint texture_blit_prog;
+     GLint texture_blit_flip_prog;
+     GLint texture_blit_vao;
++    GLuint external_blit_prog;
++    GLint external_blit_crop;
++    bool external_blit_initialized;
++    bool external_blit_validated;
+ };
+ 
+ /* ---------------------------------------------------------------------- */
+@@ -148,6 +153,161 @@ end:
+     return program;
+ }
+ 
++static bool qemu_gl_init_external_texture_blit(QemuGLShader *gls)
++{
++    static const GLchar vert_src[] =
++        "#version 300 es\n"
++        "uniform highp vec4 crop;\n"
++        "out highp vec2 ex_tex_coord;\n"
++        "const vec2 positions[4] = vec2[4](vec2(-1.0, -1.0),\n"
++        "    vec2(1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));\n"
++        "void main() {\n"
++        "    vec2 position = positions[gl_VertexID];\n"
++        "    gl_Position = vec4(position, 0.0, 1.0);\n"
++        "    ex_tex_coord = crop.xy + (position + 1.0) * 0.5 * crop.zw;\n"
++        "}\n";
++    static const GLchar frag_src[] =
++        "#version 300 es\n"
++        "#extension GL_OES_EGL_image_external_essl3 : require\n"
++        "uniform lowp samplerExternalOES image;\n"
++        "in highp vec2 ex_tex_coord;\n"
++        "out mediump vec4 out_frag_color;\n"
++        "void main() {\n"
++        "    out_frag_color = texture(image, ex_tex_coord);\n"
++        "}\n";
++    GLint old_prog, image;
++
++    if (gls->external_blit_initialized) {
++        return gls->external_blit_prog != 0;
++    }
++    gls->external_blit_initialized = true;
++    /*
++     * Desktop GL can accept the ES shader extension without advertising the
++     * GLES extension strings.  Compile and validate against the actual source
++     * below; GLES contexts must advertise the external ES3 shader capability.
++     */
++    if (epoxy_is_desktop_gl() ?
++        (epoxy_gl_version() < 43 &&
++         !epoxy_has_gl_extension("GL_ARB_ES3_compatibility")) :
++        (!epoxy_has_gl_extension("GL_OES_EGL_image_external") ||
++         !epoxy_has_gl_extension("GL_OES_EGL_image_external_essl3"))) {
++        error_report("opengl: external DMA-BUF sampling requires "
++                     "ES3 external shader support in the current GL context");
++        return false;
++    }
++    gls->external_blit_prog = qemu_gl_create_compile_link_program(vert_src,
++                                                                frag_src);
++    if (!gls->external_blit_prog) {
++        error_report("opengl: external DMA-BUF copy shader creation failed");
++        return false;
++    }
++    gls->external_blit_crop = glGetUniformLocation(gls->external_blit_prog,
++                                                  "crop");
++    image = glGetUniformLocation(gls->external_blit_prog, "image");
++    if (gls->external_blit_crop < 0 || image < 0) {
++        error_report("opengl: external DMA-BUF copy shader has invalid "
++                     "uniforms");
++        glDeleteProgram(gls->external_blit_prog);
++        gls->external_blit_prog = 0;
++        return false;
++    }
++    glGetIntegerv(GL_CURRENT_PROGRAM, &old_prog);
++    glUseProgram(gls->external_blit_prog);
++    glUniform1i(image, 0);
++    glUseProgram(old_prog);
++    return true;
++}
++
++/* The caller owns the destination framebuffer and viewport. */
++bool qemu_gl_run_external_texture_blit(QemuGLShader *gls, uint32_t texture,
++                                      const float crop[4])
++{
++    static const GLenum tests[] = {
++        GL_BLEND, GL_DEPTH_TEST, GL_STENCIL_TEST, GL_SCISSOR_TEST,
++        GL_CULL_FACE, GL_RASTERIZER_DISCARD,
++    };
++    GLboolean enabled[G_N_ELEMENTS(tests)], color_mask[4];
++    GLint program, vao, active, binding, sampler;
++    GLuint copy_vao = 0;
++    GLenum gl_error;
++    bool ok = true;
++    int i;
++
++    if (!qemu_gl_init_external_texture_blit(gls)) {
++        return false;
++    }
++    /*
++     * VAOs are context-local; renderer reset can replace the current context.
++     */
++    glGenVertexArrays(1, &copy_vao);
++    if (!copy_vao) {
++        error_report("opengl: external DMA-BUF copy vertex array creation "
++                     "failed");
++        return false;
++    }
++    glGetIntegerv(GL_CURRENT_PROGRAM, &program);
++    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
++    glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
++    glActiveTexture(GL_TEXTURE0);
++    glGetIntegerv(GL_TEXTURE_BINDING_EXTERNAL_OES, &binding);
++    glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
++    glGetBooleanv(GL_COLOR_WRITEMASK, color_mask);
++    for (i = 0; i < G_N_ELEMENTS(tests); i++) {
++        enabled[i] = glIsEnabled(tests[i]);
++        glDisable(tests[i]);
++    }
++    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++    glBindSampler(0, 0);
++    glBindTexture(GL_TEXTURE_EXTERNAL_OES, texture);
++    glUseProgram(gls->external_blit_prog);
++    glUniform4fv(gls->external_blit_crop, 1, crop);
++    glBindVertexArray(copy_vao);
++    if (!gls->external_blit_validated) {
++        GLint status, length;
++        g_autofree char *message = NULL;
++
++        glValidateProgram(gls->external_blit_prog);
++        glGetProgramiv(gls->external_blit_prog, GL_VALIDATE_STATUS, &status);
++        if (!status) {
++            glGetProgramiv(gls->external_blit_prog, GL_INFO_LOG_LENGTH, &length);
++            message = g_malloc0(MAX(length, 1));
++            glGetProgramInfoLog(gls->external_blit_prog, length, NULL, message);
++            error_report("opengl: external DMA-BUF copy shader validation "
++                         "failed with the source bound: %s", message);
++            ok = false;
++        } else {
++            gls->external_blit_validated = true;
++        }
++    }
++    if (ok) {
++        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++    }
++
++    glBindVertexArray(vao);
++    glDeleteVertexArrays(1, &copy_vao);
++    glUseProgram(program);
++    glBindTexture(GL_TEXTURE_EXTERNAL_OES, binding);
++    glBindSampler(0, sampler);
++    glActiveTexture(active);
++    glColorMask(color_mask[0], color_mask[1], color_mask[2], color_mask[3]);
++    for (i = 0; i < G_N_ELEMENTS(tests); i++) {
++        if (enabled[i]) {
++            glEnable(tests[i]);
++        }
++    }
++    while ((gl_error = glGetError()) != GL_NO_ERROR) {
++        error_report("opengl: external DMA-BUF mailbox copy GL error 0x%x",
++                     gl_error);
++        ok = false;
++    }
++    if (!ok && !gls->external_blit_validated) {
++        /* Cache a failed initialization/validation instead of retrying it. */
++        glDeleteProgram(gls->external_blit_prog);
++        gls->external_blit_prog = 0;
++    }
++    return ok;
++}
++
+ /* ---------------------------------------------------------------------- */
+ 
+ QemuGLShader *qemu_gl_init_shader(void)
+@@ -176,5 +336,6 @@ void qemu_gl_fini_shader(QemuGLShader *gls)
+     glDeleteProgram(gls->texture_blit_prog);
+     glDeleteProgram(gls->texture_blit_flip_prog);
+     glDeleteProgram(gls->texture_blit_vao);
++    glDeleteProgram(gls->external_blit_prog);
+     g_free(gls);
+ }
+diff --git a/ui/spice-core.c b/ui/spice-core.c
+index 1d2315f0b6..d84b1e1a9b 100644
+--- a/ui/spice-core.c
++++ b/ui/spice-core.c
+@@ -1016,7 +1016,13 @@ static void qemu_spice_cleanup(void)
+     }
+ 
+     qemu_spice_display_cleanup();
+-    qemu_spice_input_cleanup();
++    /*
++     * Removing the inputs requires libspice-server1 with commit c3efe69e ("inputs: Fix keyboard and
++     * mouse state leaks on interface removal"), which is not part of any released version at the
++     * time of this writing. Cleanup here was newly added in QEMU 11.1 and did not happen at all in
++     * the past. Continue skipping the broken part for now.
++     */
++    //qemu_spice_input_cleanup();
+     migration_remove_notifier(&migration_state);
+     g_clear_pointer(&spice_consoles, g_slist_free);
+     g_clear_pointer(&auth_passwd, g_free);
+diff --git a/ui/spice-display.c b/ui/spice-display.c
+index 75c7df7bb5..9c4fb10b65 100644
+--- a/ui/spice-display.c
++++ b/ui/spice-display.c
+@@ -639,7 +639,7 @@ static void interface_async_complete(QXLInstance *sin, uint64_t cookie_token)
+     case QXL_COOKIE_TYPE_GL_DRAW_DONE:
+     {
+         SimpleSpiceDisplay *ssd = container_of(sin, SimpleSpiceDisplay, qxl);
+-        qemu_bh_schedule(ssd->gl_unblock_bh);
++        qemu_bh_schedule(ssd->gl_draw_done_bh);
+         break;
+     }
+     case QXL_COOKIE_TYPE_IO:
+@@ -808,30 +808,20 @@ static void qemu_spice_gl_monitor_config(SimpleSpiceDisplay *ssd,
+                                     (uintptr_t)cookie);
+ }
+ 
+-static void qemu_spice_gl_block(SimpleSpiceDisplay *ssd, bool block)
+-{
+-    uint64_t timeout;
+-
+-    if (block) {
+-        timeout = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+-        timeout += 1000; /* one sec */
+-        timer_mod(ssd->gl_unblock_timer, timeout);
+-    } else {
+-        timer_del(ssd->gl_unblock_timer);
+-    }
+-    qemu_console_hw_gl_block(ssd->dcl.con, block);
+-}
++static void spice_gl_present(SimpleSpiceDisplay *ssd);
++static void spice_gl_snapshot_surface(SimpleSpiceDisplay *ssd);
++static void spice_gl_disable(SimpleSpiceDisplay *ssd);
+ 
+-static void qemu_spice_gl_unblock_bh(void *opaque)
++static void qemu_spice_gl_draw_done_bh(void *opaque)
+ {
+     SimpleSpiceDisplay *ssd = opaque;
+ 
+-    qemu_spice_gl_block(ssd, false);
+-}
+-
+-static void qemu_spice_gl_block_timer(void *opaque)
+-{
+-    warn_report("spice: no gl-draw-done within one second");
++    ssd->mailbox_active = -1;
++    if (ssd->mailbox_disable_pending) {
++        spice_gl_disable(ssd);
++    } else if (!spice_remote_client && !ssd->mailbox_copy_pending) {
++        spice_gl_present(ssd);
++    }
+ }
+ 
+ static void spice_gl_draw(SimpleSpiceDisplay *ssd,
+@@ -851,25 +841,18 @@ static void spice_gl_refresh(DisplayChangeListener *dcl)
+         return;
+     }
+ 
+-    if (qemu_console_is_gl_blocked(ssd->dcl.con)) {
+-        if (spice_remote_client && ssd->gl_updates && ssd->have_scanout) {
+-            glFlush();
+-            spice_gl_draw(ssd, 0, 0,
+-                          surface_width(ssd->ds), surface_height(ssd->ds));
+-            ssd->gl_updates = 0;
+-            /* E.g, to achieve 60 FPS, update_interval needs to be ~16.66 ms */
+-            dcl->update_interval = 1000 / spice_max_refresh_rate;
+-        }
+-        return;
+-    }
+-
+     qemu_console_hw_update(dcl->con);
+-    if (ssd->gl_updates && ssd->have_surface) {
+-        qemu_spice_gl_block(ssd, true);
+-        glFlush();
+-        spice_gl_draw(ssd, 0, 0,
+-                      surface_width(ssd->ds), surface_height(ssd->ds));
+-        ssd->gl_updates = 0;
++    if (ssd->gl_updates && ssd->have_surface &&
++        !ssd->mailbox_copy_pending) {
++        spice_gl_snapshot_surface(ssd);
++    }
++    if (!ssd->mailbox_copy_pending) {
++        spice_gl_present(ssd);
++    }
++    if (spice_remote_client &&
++        (ssd->mailbox_pending >= 0 || ssd->mailbox_active >= 0)) {
++        /* E.g, to achieve 60 FPS, update_interval needs to be ~16.66 ms */
++        dcl->update_interval = 1000 / spice_max_refresh_rate;
+     }
+ }
+ 
+@@ -882,88 +865,6 @@ static void spice_gl_update(DisplayChangeListener *dcl,
+     ssd->gl_updates++;
+ }
+ 
+-static bool spice_gl_replace_fd_texture(SimpleSpiceDisplay *ssd,
+-                                        int *fds, uint64_t *modifier,
+-                                        int *num_planes)
+-{
+-    uint32_t offsets[DMABUF_MAX_PLANES], strides[DMABUF_MAX_PLANES];
+-    GLuint texture;
+-    GLuint mem_obj;
+-    int fourcc;
+-    bool ret;
+-
+-    if (!spice_remote_client) {
+-        return true;
+-    }
+-
+-    if (*modifier == DRM_FORMAT_MOD_LINEAR) {
+-        return true;
+-    }
+-
+-    if (*num_planes > 1) {
+-        error_report("spice: cannot replace texture with multiple planes");
+-        return false;
+-    }
+-
+-    /*
+-     * We really want to ensure that the memory layout of the texture
+-     * is linear; otherwise, the encoder's output may show corruption.
+-     */
+-    if (!surface_gl_create_texture_from_fd(ssd->ds, fds[0], &texture,
+-                                           &mem_obj)) {
+-        error_report("spice: cannot create new texture from fd");
+-        return false;
+-    }
+-
+-    /*
+-     * A successful return after glImportMemoryFdEXT() means that
+-     * the ownership of fd has been passed to GL. In other words,
+-     * the fd we got above should not be used anymore.
+-     */
+-    ret = egl_dmabuf_export_texture(texture,
+-                                    fds,
+-                                    (EGLint *)offsets,
+-                                    (EGLint *)strides,
+-                                    &fourcc,
+-                                    num_planes,
+-                                    modifier);
+-    if (!ret) {
+-        glDeleteTextures(1, &texture);
+-#ifdef GL_EXT_memory_object_fd
+-        glDeleteMemoryObjectsEXT(1, &mem_obj);
+-#endif
+-
+-        /*
+-         * Since we couldn't export our newly create texture (or create,
+-         * an fd associated with it) we need to backtrack and try to
+-         * recreate the fd associated with the original texture.
+-         */
+-        ret = egl_dmabuf_export_texture(ssd->ds->texture,
+-                                        fds,
+-                                        (EGLint *)offsets,
+-                                        (EGLint *)strides,
+-                                        &fourcc,
+-                                        num_planes,
+-                                        modifier);
+-        if (!ret) {
+-            surface_gl_destroy_texture(ssd->gls, ssd->ds);
+-            warn_report("spice: no texture available to display");
+-        }
+-    } else {
+-        surface_gl_destroy_texture(ssd->gls, ssd->ds);
+-        ssd->ds->texture = texture;
+-
+-#ifdef GL_EXT_memory_object_fd
+-        if (ssd->gl_surface_mem_obj) {
+-            glDeleteMemoryObjectsEXT(1, &ssd->gl_surface_mem_obj);
+-        }
+-
+-        ssd->gl_surface_mem_obj = mem_obj;
+-#endif
+-    }
+-    return ret;
+-}
+-
+ static void spice_server_gl_scanout(QXLInstance *qxl,
+                                     const int *fd,
+                                     uint32_t width, uint32_t height,
+@@ -990,52 +891,22 @@ static void spice_gl_switch(DisplayChangeListener *dcl,
+                             struct DisplaySurface *new_surface)
+ {
+     SimpleSpiceDisplay *ssd = container_of(dcl, SimpleSpiceDisplay, dcl);
+-    bool ret;
+ 
+     if (ssd->ds) {
+         surface_gl_destroy_texture(ssd->gls, ssd->ds);
+     }
+     ssd->ds = new_surface;
++    ssd->have_surface = false;
+     if (ssd->ds) {
+-        uint32_t offset[DMABUF_MAX_PLANES], stride[DMABUF_MAX_PLANES];
+-        int fd[DMABUF_MAX_PLANES], num_planes, fourcc;
+-        uint64_t modifier;
+-
+         surface_gl_create_texture(ssd->gls, ssd->ds);
+-        if (!egl_dmabuf_export_texture(ssd->ds->texture,
+-                                       fd,
+-                                       (EGLint *)offset,
+-                                       (EGLint *)stride,
+-                                       &fourcc,
+-                                       &num_planes,
+-                                       &modifier)) {
+-            surface_gl_destroy_texture(ssd->gls, ssd->ds);
+-            return;
+-        }
+-
+-        ret = spice_gl_replace_fd_texture(ssd, fd, &modifier, &num_planes);
+-        if (!ret) {
+-            surface_gl_destroy_texture(ssd->gls, ssd->ds);
+-            return;
+-        }
+ 
+         trace_qemu_spice_gl_surface(ssd->qxl.id,
+                                     surface_width(ssd->ds),
+                                     surface_height(ssd->ds),
+-                                    fourcc);
+-
+-        /* note: spice server will close the fd */
+-        spice_server_gl_scanout(&ssd->qxl, fd,
+-                                surface_width(ssd->ds),
+-                                surface_height(ssd->ds),
+-                                offset, stride, num_planes,
+-                                fourcc, modifier, false);
++                                    DRM_FORMAT_XRGB8888);
+         ssd->have_surface = true;
+         ssd->have_scanout = false;
+-
+-        qemu_spice_gl_monitor_config(ssd, 0, 0,
+-                                     surface_width(ssd->ds),
+-                                     surface_height(ssd->ds));
++        ssd->mailbox_disable_pending = false;
+     }
+ }
+ 
+@@ -1050,25 +921,15 @@ static void qemu_spice_gl_scanout_disable(DisplayChangeListener *dcl)
+     SimpleSpiceDisplay *ssd = container_of(dcl, SimpleSpiceDisplay, dcl);
+ 
+     trace_qemu_spice_gl_scanout_disable(ssd->qxl.id);
+-
+-    /*
+-     * We need to check for the case of "lost" updates, where a gl_draw
+-     * was not submitted because the timer did not get a chance to run.
+-     * One case where this happens is when the Guest VM is getting
+-     * rebooted. If the console is blocked in this situation, we need
+-     * to unblock it. Otherwise, newer updates would not take effect.
+-     */
+-    if (qemu_console_is_gl_blocked(ssd->dcl.con)) {
+-        if (spice_remote_client && ssd->gl_updates && ssd->have_scanout) {
+-            ssd->gl_updates = 0;
+-            qemu_spice_gl_block(ssd, false);
+-        }
+-    }
+-    spice_server_gl_scanout(&ssd->qxl, NULL, 0, 0, NULL, NULL, 0, DRM_FORMAT_INVALID,
+-                            DRM_FORMAT_MOD_INVALID, false);
+-    qemu_spice_gl_monitor_config(ssd, 0, 0, 0, 0);
++    ssd->mailbox_pending = -1;
++    ssd->gl_updates = 0;
+     ssd->have_surface = false;
+     ssd->have_scanout = false;
++    if (ssd->mailbox_active >= 0) {
++        ssd->mailbox_disable_pending = true;
++    } else {
++        spice_gl_disable(ssd);
++    }
+ }
+ 
+ static void qemu_spice_gl_scanout_texture(DisplayChangeListener *dcl,
+@@ -1081,38 +942,21 @@ static void qemu_spice_gl_scanout_texture(DisplayChangeListener *dcl,
+                                           void *d3d_tex2d)
+ {
+     SimpleSpiceDisplay *ssd = container_of(dcl, SimpleSpiceDisplay, dcl);
+-    EGLint offset[DMABUF_MAX_PLANES], stride[DMABUF_MAX_PLANES], fourcc = 0;
+-    int fd[DMABUF_MAX_PLANES], num_planes, i;
+-    uint64_t modifier;
+ 
+     assert(tex_id);
+-    if (!egl_dmabuf_export_texture(tex_id, fd, offset, stride, &fourcc,
+-                                   &num_planes, &modifier)) {
+-        fprintf(stderr, "%s: failed to export dmabuf for texture\n", __func__);
+-        return;
+-    }
+-
+-    trace_qemu_spice_gl_scanout_texture(ssd->qxl.id, w, h, fourcc);
+-
+-    if (spice_remote_client && modifier != DRM_FORMAT_MOD_LINEAR) {
+-        egl_fb_destroy(&ssd->guest_fb);
+-        egl_fb_setup_for_tex(&ssd->guest_fb,
+-                             backing_width, backing_height,
+-                             tex_id, false);
+-        ssd->backing_y_0_top = y_0_top;
+-        ssd->blit_scanout_texture = true;
+-        ssd->new_scanout_texture = true;
+-
+-        for (i = 0; i < num_planes; i++) {
+-            close(fd[i]);
+-        }
+-    } else {
+-        /* note: spice server will close the fd */
+-        spice_server_gl_scanout(&ssd->qxl, fd, backing_width, backing_height,
+-                                (uint32_t *)offset, (uint32_t *)stride,
+-                                num_planes, fourcc, modifier, y_0_top);
+-        qemu_spice_gl_monitor_config(ssd, x, y, w, h);
+-    }
++    trace_qemu_spice_gl_scanout_texture(ssd->qxl.id, w, h, 0);
++
++    egl_fb_destroy(&ssd->guest_fb);
++    egl_fb_setup_for_tex(&ssd->guest_fb, backing_width, backing_height,
++                         tex_id, false);
++    ssd->backing_y_0_top = y_0_top;
++    ssd->scanout_x = x;
++    ssd->scanout_y = y;
++    ssd->scanout_width = w;
++    ssd->scanout_height = h;
++    ssd->guest_dmabuf = NULL;
++    ssd->guest_dmabuf_refresh = false;
++    ssd->mailbox_disable_pending = false;
+ 
+     ssd->have_surface = false;
+     ssd->have_scanout = true;
+@@ -1125,6 +969,12 @@ static void qemu_spice_gl_scanout_dmabuf(DisplayChangeListener *dcl,
+ 
+     ssd->guest_dmabuf = dmabuf;
+     ssd->guest_dmabuf_refresh = true;
++    ssd->backing_y_0_top = qemu_dmabuf_get_y0_top(dmabuf);
++    ssd->scanout_x = qemu_dmabuf_get_x(dmabuf);
++    ssd->scanout_y = qemu_dmabuf_get_y(dmabuf);
++    ssd->scanout_width = qemu_dmabuf_get_width(dmabuf);
++    ssd->scanout_height = qemu_dmabuf_get_height(dmabuf);
++    ssd->mailbox_disable_pending = false;
+ 
+     ssd->have_surface = false;
+     ssd->have_scanout = true;
+@@ -1143,7 +993,9 @@ static void qemu_spice_gl_cursor_dmabuf(DisplayChangeListener *dcl,
+ 
+     trace_qemu_spice_gl_cursor(ssd->qxl.id, dmabuf != NULL, have_hot);
+     if (dmabuf) {
+-        egl_dmabuf_import_texture(dmabuf);
++        if (!egl_dmabuf_import_texture(dmabuf, false)) {
++            return;
++        }
+         texture = qemu_dmabuf_get_texture(dmabuf);
+         if (!texture) {
+             return;
+@@ -1179,174 +1031,292 @@ static void qemu_spice_gl_release_dmabuf(DisplayChangeListener *dcl,
+     egl_dmabuf_release_texture(dmabuf);
+ }
+ 
+-static bool spice_gl_blit_scanout_texture(SimpleSpiceDisplay *ssd)
++static int spice_gl_mailbox_next(SimpleSpiceDisplay *ssd)
+ {
+-    uint32_t offsets[DMABUF_MAX_PLANES], strides[DMABUF_MAX_PLANES];
+-    int fds[DMABUF_MAX_PLANES], num_planes, fourcc;
+-    egl_fb scanout_tex_fb = {};
+-    uint64_t modifier;
+-    bool ret;
++    if (ssd->mailbox_pending >= 0) {
++        return ssd->mailbox_pending;
++    }
++    return ssd->mailbox_active == 0 ? 1 : 0;
++}
+ 
+-    egl_fb_setup_for_tex(&scanout_tex_fb,
+-                         surface_width(ssd->ds), surface_height(ssd->ds),
+-                         ssd->ds->texture, false);
+-    egl_fb_blit(&scanout_tex_fb, &ssd->guest_fb, false);
+-    glFlush();
+-    egl_fb_destroy(&scanout_tex_fb);
++static void spice_gl_disable(SimpleSpiceDisplay *ssd)
++{
++    spice_server_gl_scanout(&ssd->qxl, NULL, 0, 0, NULL, NULL, 0,
++                            DRM_FORMAT_INVALID, DRM_FORMAT_MOD_INVALID, false);
++    qemu_spice_gl_monitor_config(ssd, 0, 0, 0, 0);
++    ssd->mailbox_disable_pending = false;
++}
+ 
+-    if (!ssd->new_scanout_texture) {
++static bool spice_gl_make_mailbox_linear(SimpleSpiceDisplay *ssd, int slot,
++                                         int *fds, uint32_t *offsets,
++                                         uint32_t *strides, int *fourcc,
++                                         int *num_planes, uint64_t *modifier)
++{
++#ifdef GL_EXT_memory_object_fd
++    egl_fb *fb = &ssd->mailbox_fb[slot];
++    GLuint texture = 0;
++    GLuint mem_obj = 0;
++    GLenum err;
++    bool ret;
++
++    if (!spice_remote_client || *modifier == DRM_FORMAT_MOD_LINEAR) {
+         return true;
+     }
++    if (*num_planes > 1) {
++        error_report("spice: cannot linearize multi-plane display mailbox");
++        return false;
++    }
++    if (!epoxy_has_gl_extension("GL_EXT_memory_object") ||
++        !epoxy_has_gl_extension("GL_EXT_memory_object_fd")) {
++        error_report("spice: cannot create linear display mailbox");
++        return false;
++    }
++
++    glGetError();
++    glCreateMemoryObjectsEXT(1, &mem_obj);
++    glImportMemoryFdEXT(mem_obj, (uint64_t)strides[0] * fb->height,
++                        GL_HANDLE_TYPE_OPAQUE_FD_EXT, fds[0]);
++    err = glGetError();
++    if (err != GL_NO_ERROR) {
++        error_report("spice: cannot import display mailbox memory");
++        goto fail_mem;
++    }
++
++    /* glImportMemoryFdEXT consumed the first exported fd. */
++    fds[0] = -1;
++    glGenTextures(1, &texture);
++    glBindTexture(GL_TEXTURE_2D, texture);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_TILING_EXT,
++                    GL_LINEAR_TILING_EXT);
++    glTexStorageMem2DEXT(GL_TEXTURE_2D, 1, GL_RGBA8,
++                         fb->width, fb->height, mem_obj, 0);
++    err = glGetError();
++    if (err != GL_NO_ERROR) {
++        error_report("spice: cannot create linear display mailbox texture");
++        goto fail_texture;
++    }
+ 
+-    ret = egl_dmabuf_export_texture(ssd->ds->texture,
+-                                    fds,
++    ret = egl_dmabuf_export_texture(texture, fds,
+                                     (EGLint *)offsets,
+                                     (EGLint *)strides,
+-                                    &fourcc,
+-                                    &num_planes,
+-                                    &modifier);
++                                    fourcc, num_planes, modifier);
+     if (!ret) {
+-        error_report("spice: failed to get fd for texture");
+-        return false;
++        error_report("spice: cannot export linear display mailbox");
++        goto fail_texture;
+     }
+ 
+-    spice_server_gl_scanout(&ssd->qxl, fds,
+-                            surface_width(ssd->ds),
+-                            surface_height(ssd->ds),
+-                            (uint32_t *)offsets, (uint32_t *)strides,
+-                            num_planes, fourcc, modifier,
+-                            ssd->backing_y_0_top);
+-    qemu_spice_gl_monitor_config(ssd, 0, 0,
+-                                 surface_width(ssd->ds),
+-                                 surface_height(ssd->ds));
+-    ssd->new_scanout_texture = false;
++    egl_fb_setup_for_tex(fb, fb->width, fb->height, texture, true);
++    if (ssd->mailbox_mem_obj[slot]) {
++        glDeleteMemoryObjectsEXT(1, &ssd->mailbox_mem_obj[slot]);
++    }
++    ssd->mailbox_mem_obj[slot] = mem_obj;
+     return true;
++
++fail_texture:
++    if (texture) {
++        glDeleteTextures(1, &texture);
++    }
++fail_mem:
++    if (mem_obj) {
++        glDeleteMemoryObjectsEXT(1, &mem_obj);
++    }
++    return false;
++#else
++    return !spice_remote_client || *modifier == DRM_FORMAT_MOD_LINEAR;
++#endif
+ }
+ 
+-static void qemu_spice_gl_update(DisplayChangeListener *dcl,
+-                                 uint32_t x, uint32_t y, uint32_t w, uint32_t h)
++static void spice_gl_present(SimpleSpiceDisplay *ssd)
+ {
+-    SimpleSpiceDisplay *ssd = container_of(dcl, SimpleSpiceDisplay, dcl);
+-    EGLint fourcc = 0;
+-    bool render_cursor = false;
+-    bool y_0_top = false; /* FIXME */
+-    bool ret;
+-    uint32_t width, height, texture;
++    uint32_t offsets[DMABUF_MAX_PLANES], strides[DMABUF_MAX_PLANES];
++    int fds[DMABUF_MAX_PLANES], num_planes, fourcc;
++    uint64_t modifier;
++    egl_fb *fb;
++    int slot;
+ 
+-    if (!ssd->have_scanout) {
++    if ((!ssd->have_scanout && !ssd->have_surface) ||
++        ssd->mailbox_copy_pending || ssd->mailbox_active >= 0 ||
++        ssd->mailbox_pending < 0) {
+         return;
+     }
+ 
+-    if (ssd->cursor_fb.texture) {
+-        render_cursor = true;
++    slot = ssd->mailbox_pending;
++    fb = &ssd->mailbox_fb[slot];
++    if (!egl_dmabuf_export_texture(fb->texture, fds,
++                                   (EGLint *)offsets,
++                                   (EGLint *)strides,
++                                   &fourcc, &num_planes, &modifier)) {
++        error_report("spice: failed to export display mailbox");
++        return;
+     }
+-    if (ssd->render_cursor != render_cursor) {
+-        ssd->render_cursor = render_cursor;
+-        ssd->guest_dmabuf_refresh = true;
+-        egl_fb_destroy(&ssd->blit_fb);
++    if (!spice_gl_make_mailbox_linear(ssd, slot, fds, offsets, strides,
++                                      &fourcc, &num_planes, &modifier)) {
++        for (int i = 0; i < num_planes; i++) {
++            if (fds[i] >= 0) {
++                close(fds[i]);
++            }
++        }
++        return;
+     }
+ 
+-    if (ssd->guest_dmabuf_refresh) {
+-        QemuDmaBuf *dmabuf = ssd->guest_dmabuf;
+-        width = qemu_dmabuf_get_width(dmabuf);
+-        height = qemu_dmabuf_get_height(dmabuf);
++    /* The server closes the exported fds and owns this slot until done. */
++    spice_server_gl_scanout(&ssd->qxl, fds, fb->width, fb->height,
++                            offsets, strides, num_planes, fourcc,
++                            modifier, false);
++    qemu_spice_gl_monitor_config(ssd, 0, 0, fb->width, fb->height);
++    ssd->mailbox_pending = -1;
++    ssd->mailbox_active = slot;
++    glFlush();
++    spice_gl_draw(ssd, 0, 0, fb->width, fb->height);
++}
+ 
+-        if (render_cursor) {
+-            egl_dmabuf_import_texture(dmabuf);
+-            texture = qemu_dmabuf_get_texture(dmabuf);
+-            if (!texture) {
+-                return;
+-            }
++static void qemu_spice_gl_copy_done(void *opaque)
++{
++    SimpleSpiceDisplay *ssd = opaque;
++    QemuDmaBuf *dmabuf = ssd->mailbox_dmabuf;
++    int fence_fd = qemu_dmabuf_get_fence_fd(dmabuf);
+ 
+-            /* source framebuffer */
+-            egl_fb_setup_for_tex(&ssd->guest_fb, width, height,
+-                                 texture, false);
++    assert(ssd->mailbox_copy_pending);
++    qemu_set_fd_handler(fence_fd, NULL, NULL, NULL);
++    close(fence_fd);
++    qemu_dmabuf_set_fence_fd(dmabuf, -1);
++    ssd->mailbox_copy_pending = false;
++    ssd->mailbox_dmabuf = NULL;
+ 
+-            /* dest framebuffer */
+-            if (ssd->blit_fb.width  != width ||
+-                ssd->blit_fb.height != height) {
+-                int fds[DMABUF_MAX_PLANES], num_planes;
+-                uint32_t offsets[DMABUF_MAX_PLANES], strides[DMABUF_MAX_PLANES];
+-                uint64_t modifier;
+-
+-                trace_qemu_spice_gl_render_dmabuf(ssd->qxl.id, width,
+-                                                  height);
+-                egl_fb_destroy(&ssd->blit_fb);
+-                egl_fb_setup_new_tex(&ssd->blit_fb,
+-                                     width, height);
+-                if (!egl_dmabuf_export_texture(ssd->blit_fb.texture, fds,
+-                                               (EGLint *)offsets, (EGLint *)strides,
+-                                               &fourcc, &num_planes, &modifier)) {
+-                    fprintf(stderr,
+-                            "%s: failed to export dmabuf for texture\n", __func__);
+-                    return;
+-                }
++    /*
++     * Local clients are event driven.  Publish the completed copy before
++     * unblocking the renderer, otherwise queued flushes can start another
++     * copy and make the periodic display refresh miss the ready frame.
++     */
++    if (!spice_remote_client && !ssd->mailbox_disable_pending) {
++        spice_gl_present(ssd);
++    }
++    qemu_console_hw_gl_block(ssd->dcl.con, false);
++}
+ 
+-                spice_server_gl_scanout(&ssd->qxl, fds, width, height, offsets, strides,
+-                                        num_planes, fourcc, modifier, false);
+-            }
+-        } else {
+-            int fds[DMABUF_MAX_PLANES];
+-            int noffsets, nstrides;
+-            const uint32_t *offsets = qemu_dmabuf_get_offsets(dmabuf, &noffsets);
+-            const uint32_t *strides = qemu_dmabuf_get_strides(dmabuf, &nstrides);
+-            uint32_t num_planes = qemu_dmabuf_get_num_planes(dmabuf);
+-
+-            assert(noffsets >= num_planes);
+-            assert(nstrides >= num_planes);
+-
+-            fourcc = qemu_dmabuf_get_fourcc(dmabuf);
+-            y_0_top = qemu_dmabuf_get_y0_top(dmabuf);
+-            qemu_dmabuf_dup_fds(dmabuf, fds, DMABUF_MAX_PLANES);
+-
+-            trace_qemu_spice_gl_forward_dmabuf(ssd->qxl.id, width, height);
+-            /* note: spice server will close the fd, so hand over a dup */
+-            spice_server_gl_scanout(&ssd->qxl, fds, width, height,
+-                                    offsets, strides, num_planes,
+-                                    fourcc,
+-                                    qemu_dmabuf_get_modifier(dmabuf),
+-                                    y_0_top);
++static void spice_gl_snapshot(SimpleSpiceDisplay *ssd, egl_fb *src,
++                              int src_x, int src_y, int width, int height,
++                              bool y_0_top, QemuDmaBuf *dmabuf)
++{
++    egl_fb *dst;
++    int fence_fd;
++    int ptr_x, ptr_y;
++    int slot = spice_gl_mailbox_next(ssd);
++    int y1, y2;
++    bool copied = true;
++
++    assert(!ssd->mailbox_copy_pending);
++    dst = &ssd->mailbox_fb[slot];
++    if (dst->width != width || dst->height != height) {
++        egl_fb_destroy(dst);
++#ifdef GL_EXT_memory_object_fd
++        if (ssd->mailbox_mem_obj[slot]) {
++            glDeleteMemoryObjectsEXT(1, &ssd->mailbox_mem_obj[slot]);
++            ssd->mailbox_mem_obj[slot] = 0;
+         }
+-        qemu_spice_gl_monitor_config(ssd, 0, 0, width, height);
+-        ssd->guest_dmabuf_refresh = false;
++#endif
++        egl_fb_setup_new_tex(dst, width, height);
+     }
+ 
+-    if (render_cursor) {
+-        int ptr_x, ptr_y;
+-
++    /* Mailbox scanouts are exported with y_0_top set to false. */
++    if (dmabuf &&
++        qemu_dmabuf_get_texture_target(dmabuf) == GL_TEXTURE_EXTERNAL_OES) {
++        copied = egl_external_texture_blit(ssd->gls, dst, dmabuf, y_0_top);
++    } else {
++        glBindFramebuffer(GL_READ_FRAMEBUFFER, src->framebuffer);
++        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, dst->framebuffer);
++        glViewport(0, 0, width, height);
++        glClear(GL_COLOR_BUFFER_BIT);
++        y1 = y_0_top ? src_y + height : src_y;
++        y2 = y_0_top ? src_y : src_y + height;
++        glBlitFramebuffer(src_x, y1, src_x + width, y2,
++                          0, 0, width, height,
++                          GL_COLOR_BUFFER_BIT, GL_LINEAR);
++    }
++
++    if (copied && ssd->cursor_fb.texture) {
+         qemu_mutex_lock(&ssd->lock);
+         ptr_x = ssd->ptr_x;
+         ptr_y = ssd->ptr_y;
+         qemu_mutex_unlock(&ssd->lock);
+-        egl_texture_blit(ssd->gls, &ssd->blit_fb, &ssd->guest_fb,
+-                         !y_0_top);
+-        egl_texture_blend(ssd->gls, &ssd->blit_fb, &ssd->cursor_fb,
++        egl_texture_blend(ssd->gls, dst, &ssd->cursor_fb,
+                           !y_0_top, ptr_x, ptr_y, 1.0, 1.0);
+-        glFlush();
+     }
+ 
+-    if (spice_remote_client && ssd->blit_scanout_texture) {
+-        ret = spice_gl_blit_scanout_texture(ssd);
+-        if (!ret) {
++    /* A failed shader copy must not publish a partially updated mailbox. */
++    ssd->mailbox_pending = copied ? slot : -1;
++    if (!dmabuf) {
++        /* Shared-texture scanouts have no native dma-buf fence carrier. */
++        glFinish();
++        return;
++    }
++
++    egl_dmabuf_create_sync(dmabuf);
++    qemu_console_hw_gl_block(ssd->dcl.con, true);
++    ssd->mailbox_copy_pending = true;
++    ssd->mailbox_dmabuf = dmabuf;
++    glFlush();
++    egl_dmabuf_create_fence(dmabuf);
++    fence_fd = qemu_dmabuf_get_fence_fd(dmabuf);
++    if (fence_fd >= 0) {
++        qemu_set_fd_handler(fence_fd, qemu_spice_gl_copy_done, NULL, ssd);
++    } else {
++        glFinish();
++        ssd->mailbox_copy_pending = false;
++        ssd->mailbox_dmabuf = NULL;
++        qemu_console_hw_gl_block(ssd->dcl.con, false);
++    }
++}
++
++static void spice_gl_snapshot_surface(SimpleSpiceDisplay *ssd)
++{
++    egl_fb src = {};
++
++    egl_fb_setup_for_tex(&src, surface_width(ssd->ds),
++                         surface_height(ssd->ds), ssd->ds->texture, false);
++    spice_gl_snapshot(ssd, &src, 0, 0, src.width, src.height,
++                      false, NULL);
++    egl_fb_destroy(&src);
++    ssd->gl_updates = 0;
++}
++
++static void qemu_spice_gl_update(DisplayChangeListener *dcl,
++                                 uint32_t x, uint32_t y, uint32_t w, uint32_t h)
++{
++    SimpleSpiceDisplay *ssd = container_of(dcl, SimpleSpiceDisplay, dcl);
++    QemuDmaBuf *dmabuf = ssd->guest_dmabuf;
++    uint32_t texture;
++
++    if (!ssd->have_scanout || (!dmabuf && !ssd->guest_fb.framebuffer)) {
++        return;
++    }
++
++    if (ssd->guest_dmabuf_refresh) {
++        if (!egl_dmabuf_import_texture(dmabuf, true)) {
++            return;
++        }
++        texture = qemu_dmabuf_get_texture(dmabuf);
++        if (!texture) {
+             return;
+         }
++        egl_fb_destroy(&ssd->guest_fb);
++        /* External textures can only be sampled, never attached to an FBO. */
++        if (qemu_dmabuf_get_texture_target(dmabuf) == GL_TEXTURE_2D) {
++            egl_fb_setup_for_tex(&ssd->guest_fb,
++                                 qemu_dmabuf_get_backing_width(dmabuf),
++                                 qemu_dmabuf_get_backing_height(dmabuf),
++                                 texture, false);
++        }
++        ssd->guest_dmabuf_refresh = false;
+     }
+ 
+     trace_qemu_spice_gl_update(ssd->qxl.id, w, h, x, y);
+-    qemu_spice_gl_block(ssd, true);
+-    glFlush();
+-
+-    /*
+-     * In the case of remote clients, the submission of gl_draw request is
+-     * deferred here, so that it can be submitted later (to spice server)
+-     * from spice_gl_refresh() timer callback. This is done to ensure that
+-     * Guest updates are submitted at a steady rate (e.g. 60 FPS) instead
+-     * of submitting them arbitrarily.
+-     */
+-    if (spice_remote_client) {
+-        ssd->gl_updates++;
+-    } else {
+-        spice_gl_draw(ssd, x, y, w, h);
++    spice_gl_snapshot(ssd, &ssd->guest_fb,
++                      ssd->scanout_x, ssd->scanout_y,
++                      ssd->scanout_width, ssd->scanout_height,
++                      ssd->backing_y_0_top, dmabuf);
++    if (!spice_remote_client && !ssd->mailbox_copy_pending) {
++        spice_gl_present(ssd);
+     }
+ }
+ 
+@@ -1397,10 +1367,10 @@ static void qemu_spice_display_init_one(QemuConsole *con)
+     if (spice_opengl) {
+         ops = &display_listener_gl_ops;
+         ssd->dgc.ops = &gl_ctx_ops;
+-        ssd->gl_unblock_bh = qemu_bh_new(qemu_spice_gl_unblock_bh, ssd);
+-        ssd->gl_unblock_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
+-                                             qemu_spice_gl_block_timer, ssd);
++        ssd->gl_draw_done_bh = qemu_bh_new(qemu_spice_gl_draw_done_bh, ssd);
+         ssd->gls = qemu_gl_init_shader();
++        ssd->mailbox_active = -1;
++        ssd->mailbox_pending = -1;
+         ssd->have_surface = false;
+         ssd->have_scanout = false;
+     }
+@@ -1460,11 +1430,31 @@ void qemu_spice_display_cleanup(void)
+         g_clear_pointer(&ssd->mirror, pixman_image_unref);
+         g_clear_pointer(&ssd->buf, g_free);
+ #ifdef HAVE_SPICE_GL
+-        g_clear_pointer(&ssd->gl_unblock_bh, qemu_bh_delete);
+-        g_clear_pointer(&ssd->gl_unblock_timer, timer_free);
++        if (ssd->mailbox_copy_pending) {
++            QemuDmaBuf *dmabuf = ssd->mailbox_dmabuf;
++            int fence_fd = qemu_dmabuf_get_fence_fd(dmabuf);
++
++            if (fence_fd >= 0) {
++                qemu_set_fd_handler(fence_fd, NULL, NULL, NULL);
++                close(fence_fd);
++                qemu_dmabuf_set_fence_fd(dmabuf, -1);
++            }
++            glFinish();
++            ssd->mailbox_copy_pending = false;
++            ssd->mailbox_dmabuf = NULL;
++            qemu_console_hw_gl_block(ssd->dcl.con, false);
++        }
++        g_clear_pointer(&ssd->gl_draw_done_bh, qemu_bh_delete);
+         g_clear_pointer(&ssd->gls, qemu_gl_fini_shader);
+         egl_fb_destroy(&ssd->guest_fb);
+-        egl_fb_destroy(&ssd->blit_fb);
++        for (int slot = 0; slot < SPICE_GL_MAILBOX_SLOTS; slot++) {
++            egl_fb_destroy(&ssd->mailbox_fb[slot]);
++#ifdef GL_EXT_memory_object_fd
++            if (ssd->mailbox_mem_obj[slot]) {
++                glDeleteMemoryObjectsEXT(1, &ssd->mailbox_mem_obj[slot]);
++            }
++#endif
++        }
+         egl_fb_destroy(&ssd->cursor_fb);
+ #endif
+         qemu_mutex_destroy(&ssd->lock);
