@@ -1310,5 +1310,34 @@ class FinalAuditFixesTests(unittest.TestCase):
             self.assertEqual(ro_calls, [False, True])
 
 
+class FdPathTests(unittest.TestCase):
+    def test_proc_fd_path_uses_parent_pid(self):
+        self.assertEqual(
+            snapps._proc_fd_path(9),
+            f"/proc/{os.getpid()}/fd/9",
+        )
+
+    def test_fd_helpers_pass_parent_proc_path_to_btrfs(self):
+        expected = f"/proc/{os.getpid()}/fd/9"
+        with mock.patch.object(snapps.subprocess, "run") as run:
+            run.return_value = mock.Mock(
+                returncode=0, stdout=b"", stderr=b""
+            )
+            self.assertTrue(snapps.is_subvolume_fd(9))
+            self.assertEqual(run.call_args.args[0][-1], expected)
+
+            run.return_value = mock.Mock(
+                returncode=0, stdout=b"ro=true\n", stderr=b""
+            )
+            self.assertIs(snapps.subvolume_is_readonly_fd(9), True)
+            self.assertEqual(run.call_args.args[0][-2], expected)
+
+            run.return_value = mock.Mock(
+                returncode=0, stdout=b"", stderr=b""
+            )
+            snapps.set_subvolume_ro_fd(9, False)
+            self.assertEqual(run.call_args.args[0][-3], expected)
+
+
 if __name__ == "__main__":
     unittest.main()

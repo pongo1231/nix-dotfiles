@@ -342,7 +342,10 @@ def set_subvolume_ro(snapshot_root: str, readonly: bool) -> subprocess.Completed
 
 
 def _proc_fd_path(fd: int) -> str:
-    return f"/proc/self/fd/{fd}"
+    # This path is passed to `btrfs` subprocesses. `/proc/self` inside a
+    # subprocess refers to btrfs, which does not inherit the O_CLOEXEC Python
+    # fd, so use the parent process's fd path.
+    return f"/proc/{os.getpid()}/fd/{fd}"
 
 
 def set_subvolume_ro_fd(fd: int, readonly: bool) -> subprocess.CompletedProcess:
