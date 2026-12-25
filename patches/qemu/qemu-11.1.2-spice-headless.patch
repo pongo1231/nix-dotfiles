@@ -1,0 +1,16 @@
+--- a/ui/spice-display.c	2026-12-25 13:07:31.895088699 +0100
++++ b/ui/spice-display.c	2026-12-25 13:07:31.896629816 +0100
+@@ -1485,6 +1485,13 @@
+ 
+     str = qemu_opt_get(opts, "display");
+     if (str) {
++        if (strcmp(str, "none") == 0) {
++            /* Headless SPICE server: keep SPICE server/agent channels
++             * available without registering a display listener on a
++             * console owned by another GL display backend. */
++            qemu_spice_display_init_done();
++            return;
++        }
+         int head = qemu_opt_get_number(opts, "head", 0);
+         Error *err = NULL;
+ 

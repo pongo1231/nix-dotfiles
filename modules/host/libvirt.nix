@@ -17,6 +17,7 @@ let
       (prev: {
         patches = (prev.patches or [ ]) ++ [
           (patch /qemu/qemu-11.1.2-yttrium.patch)
+          (patch /qemu/qemu-11.1.2-spice-headless.patch)
         ];
       });
 in
