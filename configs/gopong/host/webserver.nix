@@ -61,6 +61,16 @@ in
                         proxyWebsockets = true;
                       };
 
+                      "/ws/samp" = {
+                        proxyPass = "http://127.0.0.1:8090";
+                        proxyWebsockets = true;
+                        extraConfig = ''
+                          proxy_read_timeout 3600s;
+                          proxy_send_timeout 3600s;
+                          proxy_buffering off;
+                        '';
+                      };
+
                       "/Terraria/".extraConfig = ''
                         location ~ ^/Terraria/(index\.html|blazor\.boot\.json|extract-worker\.js)$ {
                           add_header Cross-Origin-Opener-Policy "same-origin" always;
