@@ -1,0 +1,252 @@
+diff --git a/docs/compaction.md b/docs/compaction.md
+index b51be089..cc4a5333 100644
+--- a/docs/compaction.md
++++ b/docs/compaction.md
+@@ -391,7 +391,7 @@ Before dispatch, the handoff side request counts its prepared system prompt, too
+ 
+ `/handoff [focus]` aliases `/compact handoff [focus]`. It prepares a handoff summary from a transcript snapshot without interrupting the live response or holding follow-ups. Once ready, it applies through the standard `CompactionEntry` commit at a tool-turn boundary or when idle. `firstKeptEntryId` stays anchored to the snapshot, so the current branch's recent history and all messages appended during generation survive verbatim. A reset, branch change that removes the snapshot, or newer compaction invalidates the result.
+ 
+-Handoff output is capped at the summary budget (`MAX_SUMMARY_TOKENS`), so a server with no output limit of its own still ends a runaway document with `stopReason: "length"`, which fails the handoff. `compaction.handoffTimeoutSeconds` (default `0`, off) also bounds wall-clock time: when it expires the handoff fails rather than cancels, automatic maintenance tries the next configured method, and `/handoff` reports `Handoff timed out after Ns`. It is off by default because a slow local model can legitimately take many minutes to write a valid document.
++Handoff output is capped by `compaction.summaryMaxTokens` (`MAX_SUMMARY_TOKENS` = 16,384 when unset), so a server with no output limit of its own still ends a runaway document with `stopReason: "length"`, which fails the handoff. `compaction.handoffTimeoutSeconds` (default `0`, off) also bounds wall-clock time: when it expires the handoff fails rather than cancels, automatic maintenance tries the next configured method, and `/handoff` reports `Handoff timed out after Ns`. It is off by default because a slow local model can legitimately take many minutes to write a valid document.
+ 
+ When `compaction.handoffSaveToDisk` is enabled, an **automatically triggered** handoff also writes `handoff-<ISO timestamp>.md` in the persisted session's artifact directory. Manual handoffs are not written by this setting, and non-persisted sessions have no artifact directory.
+ 
+@@ -561,7 +561,7 @@ Defined in `packages/coding-agent/src/session/context-settings.ts`:
+ - `compaction.methodOrder` = `["remote", "snapcompact", "handoff", "shake", "soft"]`. `remote` uses provider-native server compaction (OpenAI Responses compact, Anthropic compaction beta, including Bedrock Converse's Runtime side request) when available; unavailable or failed methods advance to the next preference.
+ - `compaction.asyncEnabled` = `true`. Async (speculative) compaction: when context enters the pre-threshold band `[threshold − lead, threshold)` (lead = `clamp(threshold × 0.125, 8192, 32000)`), maintenance starts a background summarization for the first configured LLM-backed method (`remote`, `handoff`, or `soft`) off a branch snapshot, isolated from the live turn by a side session id. The armed result is committed instantly when the threshold is actually crossed, hiding summarization latency; post-snapshot turns are appended after the summary unchanged. Armed results are discarded when the branch prefix changes (new compaction, reset boundary, `/tree` navigation), when a provider-native replay payload is no longer readable by the active model, or when context grows past `keepRecentTokens` since compute (a fresh speculation replaces it). Speculation is skipped while an extension registers `session_before_compact`. The status line pulses the auto-compact icon while a speculation runs and holds it in accent when a result is armed.
+ - `compaction.reserveTokens` is unset by default. The effective reserve is `max(floor(contextWindow × 0.15), configuredReserve ?? 16384)`. Budget checks use the proportional reserve when the unset default is impractical on a small window, or when the effective reserve reaches/exceeds the whole window. Explicit reserves otherwise retain the 15% floor.
+-- `compaction.summaryMaxTokens` is unset by default, so a regular history summary may emit at most `min(floor(0.8 × reserve), 16384)` tokens. A positive value replaces that budget for regular summaries, clamped to the summarizer model's output limit (`maxTokens`); turn-prefix and provider-native (`remote`) summaries keep their defaults. Raise it when dense sessions stop compacting with an incomplete (length-capped) summary.
++- `compaction.summaryMaxTokens` is unset by default, so a regular history summary may emit at most `min(floor(0.8 × reserve), 16384)` tokens. A positive value replaces that budget, clamped to the model's output limit (`maxTokens`), for regular summaries and for handoff documents — manual and automatic alike, whose unset default is `16384`; turn-prefix and provider-native (`remote`) summaries keep theirs. Raise it when dense sessions stop compacting with an incomplete (length-capped) summary or handoff.
+ - `compaction.keepRecentTokens` = `20000`. Preparation caps this budget so the compacted context lands in the recovery band (80% of the trigger): at most `0.8 × trigger − reserveFloor`, where `reserveFloor` is the smaller of the effective budget reserve and `compaction.reserveTokens` (or `16384` when unset), or half the band when the floor alone fills it. The cap applies before adjusting for measured usage, so a low trigger on a small or provider-capped window keeps less history instead of compacting again right away.
+ - `compaction.autoContinue` = `true`
+ - `compaction.midTurnEnabled` = `true`; a `false` value applies to the session that configured it, not to spawned subagents — each subagent keeps mid-run checks so its single-turn assignment still compacts at the configured threshold.
+diff --git a/docs/handoff-generation-pipeline.md b/docs/handoff-generation-pipeline.md
+index d2c2194d..df5968c6 100644
+--- a/docs/handoff-generation-pipeline.md
++++ b/docs/handoff-generation-pipeline.md
+@@ -56,7 +56,7 @@ Does not cover:
+ - Deobfuscates the returned handoff text.
+ - For auto-triggered generations with `compaction.handoffSaveToDisk`, writes a timestamped `handoff-*.md` artifact under the session's artifacts directory.
+ 
+-`generateHandoffFromContext(...)` lives in `packages/agent/src/compaction/compaction.ts` next to summarization. It issues an OTEL-instrumented `completeSimple`-equivalent oneshot against the caller-built `Context`, overriding the supplied stream options with clamped compaction reasoning, `toolChoice: "none"`, and `maxTokens: MAX_SUMMARY_TOKENS` (the summary output cap, so a server without its own limit cannot stream forever).
++`generateHandoffFromContext(...)` lives in `packages/agent/src/compaction/compaction.ts` next to summarization. It issues an OTEL-instrumented `completeSimple`-equivalent oneshot against the caller-built `Context`, overriding the supplied stream options with clamped compaction reasoning, `toolChoice: "none"`, and the `compaction.summaryMaxTokens` budget (16,384 when unset, so a server without its own limit cannot stream forever).
+ 
+ Before the oneshot, the prepared context (handoff instruction, system prompt, and tool schemas included) is counted locally against the model's context window (`countContextOverrun` in `packages/agent/src/output-budget.ts`). A request that leaves no room for the transport's minimum fitted output fails without network I/O. The count carries no tokenizer margin, so a near-full request is still sent.
+ 
+diff --git a/docs/settings.md b/docs/settings.md
+index 790082db..27d0ec0d 100644
+--- a/docs/settings.md
++++ b/docs/settings.md
+@@ -949,7 +949,7 @@ memory:
+ | `compaction.modelThresholdsEnabled`      | boolean | `true`                                      | Whether `compaction.modelThresholds` applies. Subagents with a `task.agentCompactionThresholdOverrides` entry run with it off.                                                                                                                  |
+ | `task.agentCompactionThresholdOverrides` | record  | `{}`                                        | Exact-name task/eval agent → compaction trigger: a positive token count (`90000`) or a percentage string (`"80%"`). See below.                                                                                                                  |
+ | `compaction.reserveTokens`               | number  | _(unset)_                                   | Absolute reserve floor. When unset, the effective reserve is the larger of `16384` and 15% of the context window; if that default would leave no practical small-window budget, it falls back to the 15% reserve.                               |
+-| `compaction.summaryMaxTokens`            | number  | _(unset)_                                   | Output budget for regular compaction summaries, replacing `min(0.8 × reserve, 16384)` and clamped to the model's output limit. Unset keeps the default; turn-prefix and remote summaries are unaffected.                                        |
++| `compaction.summaryMaxTokens`            | number  | _(unset)_                                   | Output budget for regular compaction summaries and for handoff documents (default `16384`), each replacing its own default and clamped to the model's output limit. Turn-prefix and remote summaries are unaffected.                            |
+ | `compaction.keepRecentTokens`            | number  | `20000`                                     | Recent-history token budget for summary compaction.                                                                                                                                                                                             |
+ | `compaction.autoContinue`                | boolean | `true`                                      | Continue automatically after compaction.                                                                                                                                                                                                        |
+ | `memory.backend`                         | enum    | `off`                                       | `off`, `local`, `hindsight`, `mnemopi`. Each backend has its own `hindsight.*` / `mnemopi.*` / `memories.*` tuning keys.                                                                                                                        |
+diff --git a/packages/agent/src/compaction/compaction.ts b/packages/agent/src/compaction/compaction.ts
+index de0caa5e..144491ad 100644
+--- a/packages/agent/src/compaction/compaction.ts
++++ b/packages/agent/src/compaction/compaction.ts
+@@ -245,16 +245,33 @@ export const COMPACTION_RECOVERY_BAND = 0.8;
+  */
+ export const MAX_SUMMARY_TOKENS = DEFAULT_RESERVE_TOKENS;
+ 
++/**
++ * A configured output budget rounded down, or undefined when it yields no positive token count
++ * (unset, non-finite, or below one token).
++ */
++function configuredOutputBudget(summaryMaxTokens: number | undefined): number | undefined {
++	if (summaryMaxTokens === undefined || !Number.isFinite(summaryMaxTokens)) return undefined;
++	const requested = Math.floor(summaryMaxTokens);
++	return requested > 0 ? requested : undefined;
++}
++
+ /**
+  * Output budget for one regular history summary. The default is the reserve
+  * fraction under {@link MAX_SUMMARY_TOKENS}; a positive configured
+  * `summaryMaxTokens` replaces it, bounded by the summarizer's output limit.
+  */
+ function regularSummaryMaxTokens(model: Model, reserveTokens: number, summaryMaxTokens: number | undefined): number {
+-	if (summaryMaxTokens === undefined || !Number.isFinite(summaryMaxTokens) || summaryMaxTokens <= 0) {
+-		return Math.min(Math.floor(0.8 * reserveTokens), MAX_SUMMARY_TOKENS);
+-	}
+-	const requested = Math.floor(summaryMaxTokens);
++	const requested = configuredOutputBudget(summaryMaxTokens);
++	if (requested === undefined) return Math.min(Math.floor(0.8 * reserveTokens), MAX_SUMMARY_TOKENS);
++	return model.maxTokens && model.maxTokens > 0 ? Math.min(requested, model.maxTokens) : requested;
++}
++
++/**
++ * Output budget for the handoff document: {@link MAX_SUMMARY_TOKENS} unless configured, always
++ * bounded by the model's output limit.
++ */
++function handoffSummaryMaxTokens(model: Model, summaryMaxTokens: number | undefined): number {
++	const requested = configuredOutputBudget(summaryMaxTokens) ?? MAX_SUMMARY_TOKENS;
+ 	return model.maxTokens && model.maxTokens > 0 ? Math.min(requested, model.maxTokens) : requested;
+ }
+ 
+@@ -1248,6 +1265,8 @@ export interface HandoffFromContextOptions {
+ 	 * instead of resolving the effort from {@link thinkingLevel}.
+ 	 */
+ 	conversationShaped?: boolean;
++	/** Output budget for the handoff document; unset keeps {@link MAX_SUMMARY_TOKENS}. */
++	summaryMaxTokens?: number;
+ 	/**
+ 	 * The request runs on the conversation's own provider session, so it is sent once. After a failed
+ 	 * attempt that session may already hold the handoff turn: a resend would no longer match it and replay
+@@ -1283,11 +1302,11 @@ export async function generateHandoffFromContext(
+ 	}
+ 	const requestOptions: SimpleStreamOptions = {
+ 		...options.streamOptions,
+-		// Bound the document like a summary: without an explicit cap a local
++		// Bound the output: without an explicit cap a local
+ 		// server falls back to its own (possibly unlimited) output limit, so a
+ 		// runaway stream never ends and maintenance never reaches its next method.
+ 		// Hitting the cap ends with `stopReason: "length"`, rejected below.
+-		maxTokens: MAX_SUMMARY_TOKENS,
++		maxTokens: handoffSummaryMaxTokens(model, options.summaryMaxTokens),
+ 		...(!options.conversationShaped && { reasoning: resolveCompactionEffort(model, options.thinkingLevel) }),
+ 		toolChoice: "none",
+ 	};
+diff --git a/packages/agent/test/compaction-summary-cap.test.ts b/packages/agent/test/compaction-summary-cap.test.ts
+index 2f2db74f..4447a581 100644
+--- a/packages/agent/test/compaction-summary-cap.test.ts
++++ b/packages/agent/test/compaction-summary-cap.test.ts
+@@ -36,6 +36,8 @@ describe("compaction summary output budget", () => {
+ 		{ reserve: 10_000, model: sonnet(), expected: 8_000 },
+ 		// A configured budget is bounded by the model's output limit.
+ 		{ reserve: 16_384, model: { ...sonnet(), maxTokens: 24_000 }, summaryMaxTokens: 100_000, expected: 24_000 },
++		// A budget below one token rounds to zero, which the wire omits instead of capping.
++		{ reserve: 150_000, model: sonnet(), summaryMaxTokens: 0.5, expected: MAX_SUMMARY_TOKENS },
+ 	])(
+ 		"generateSummary budgets $expected output tokens for reserve $reserve",
+ 		async ({ reserve, model, summaryMaxTokens, expected }) => {
+diff --git a/packages/agent/test/handoff.test.ts b/packages/agent/test/handoff.test.ts
+index 3fcd8c74..1f2e66cb 100644
+--- a/packages/agent/test/handoff.test.ts
++++ b/packages/agent/test/handoff.test.ts
+@@ -209,6 +209,46 @@ describe("handoff helpers", () => {
+ 		expect(completeImpl.mock.calls[0]![2]).toMatchObject({ maxTokens: MAX_SUMMARY_TOKENS });
+ 	});
+ 
++	test("generateHandoffFromContext lets a configured summary budget replace the fixed ceiling", async () => {
++		const completeImpl = vi.fn(async (_model: unknown, _context: unknown, _options: { maxTokens?: number }) =>
++			reply("## Goal\nContinue"),
++		);
++		await generateHandoffFromContext(handoffContext(), model, {
++			streamOptions: { apiKey: "test-key" },
++			completeImpl,
++			summaryMaxTokens: 64_000,
++		});
++		expect(completeImpl.mock.calls[0]![2]).toMatchObject({ maxTokens: 64_000 });
++	});
++
++	test("generateHandoffFromContext clamps a configured summary budget to the model output limit", async () => {
++		const completeImpl = vi.fn(async (_model: unknown, _context: unknown, _options: { maxTokens?: number }) =>
++			reply("## Goal\nContinue"),
++		);
++		await generateHandoffFromContext(
++			handoffContext(),
++			{ ...model, maxTokens: 32_000 },
++			{
++				streamOptions: { apiKey: "test-key" },
++				completeImpl,
++				summaryMaxTokens: 640_000,
++			},
++		);
++		expect(completeImpl.mock.calls[0]![2]).toMatchObject({ maxTokens: 32_000 });
++	});
++
++	test("generateHandoffFromContext ignores a configured budget below one token", async () => {
++		const completeImpl = vi.fn(async (_model: unknown, _context: unknown, _options: { maxTokens?: number }) =>
++			reply("## Goal\nContinue"),
++		);
++		await generateHandoffFromContext(handoffContext(), model, {
++			streamOptions: { apiKey: "test-key" },
++			completeImpl,
++			summaryMaxTokens: 0.5,
++		});
++		expect(completeImpl.mock.calls[0]![2]).toMatchObject({ maxTokens: MAX_SUMMARY_TOKENS });
++	});
++
+ 	test("generateHandoffFromContext keeps a conversation-shaped request's reasoning", async () => {
+ 		const completeImpl = vi.fn(
+ 			async (_model: unknown, _context: unknown, _options: { maxTokens?: number; reasoning?: Effort }) =>
+diff --git a/packages/coding-agent/src/session/compaction/handoff.ts b/packages/coding-agent/src/session/compaction/handoff.ts
+index aa4be9cb..b6d47b5a 100644
+--- a/packages/coding-agent/src/session/compaction/handoff.ts
++++ b/packages/coding-agent/src/session/compaction/handoff.ts
+@@ -29,7 +29,11 @@ import type { ModelRegistry } from "../../config/model-registry";
+ import type { Settings } from "../../config/settings";
+ import { obfuscateProviderContext } from "../../secrets/message-transform";
+ import type { SecretObfuscator } from "../../secrets/obfuscator";
+-import { cfgCompactionHandoffSaveToDisk, cfgCompactionHandoffTimeoutSeconds } from "../context-settings";
++import {
++	cfgCompactionHandoffSaveToDisk,
++	cfgCompactionHandoffTimeoutSeconds,
++	cfgCompactionSummaryMaxTokens,
++} from "../context-settings";
+ import { journalCompletion } from "../model-usage-journal";
+ import type { SessionManager } from "../session-manager";
+ 
+@@ -183,6 +187,7 @@ export class SessionHandoff {
+ 						thinkingLevel: this.#host.thinkingLevel(),
+ 						// One more turn over the live conversation: keep its reasoning.
+ 						conversationShaped: onActiveModel,
++						summaryMaxTokens: cfgCompactionSummaryMaxTokens.get(this.#host.settings),
+ 						liveSession: liveSessionId !== undefined,
+ 					},
+ 				);
+diff --git a/packages/coding-agent/test/agent-session-handoff.test.ts b/packages/coding-agent/test/agent-session-handoff.test.ts
+index 6b10d8d3..c06ae4ab 100644
+--- a/packages/coding-agent/test/agent-session-handoff.test.ts
++++ b/packages/coding-agent/test/agent-session-handoff.test.ts
+@@ -927,6 +927,45 @@ describe("AgentSession handoff", () => {
+ 		expect(compaction.summary).not.toContain("Let me find");
+ 	});
+ 
++	it("commits an automatic handoff that needs a configured budget above the fixed cap", async () => {
++		const requests: { maxTokens?: number }[] = [];
++		/** Stops at the fixed cap; writes the document once a larger budget is sent. */
++		const budgetAwareSideStreamFn: StreamFn = (requestModel, _context, options) => {
++			const capped = (options?.maxTokens ?? 0) <= compactionModule.MAX_SUMMARY_TOKENS;
++			requests.push({ maxTokens: options?.maxTokens });
++			const stream = new AssistantMessageEventStream();
++			const message = assistantMessage(
++				requestModel,
++				[{ type: "text", text: capped ? "## Goal\nKeep" : HANDOFF_TEXT }],
++				{ stopReason: capped ? "length" : "stop" },
++			);
++			queueMicrotask(() => {
++				if (capped) {
++					stream.push({ type: "done", reason: "length", message });
++					return;
++				}
++				stream.push({ type: "text_delta", contentIndex: 0, delta: HANDOFF_TEXT, partial: message });
++				stream.push({ type: "done", reason: "stop", message });
++			});
++			return stream;
++		};
++		await rebuild({
++			agent: { initialState: { model: { ...model, maxTokens: 256_000 } } },
++			settings: {
++				"compaction.methodOrder": ["handoff", "soft"],
++				"compaction.idleMethodOrder": ["handoff", "soft"],
++				"compaction.summaryMaxTokens": 64_000,
++			},
++			config: { sideStreamFn: budgetAwareSideStreamFn },
++		});
++		mockPreparation({ messagesToSummarize: [{ role: "user", content: "original goal", timestamp: 1 }] });
++
++		await session.runIdleCompaction();
++
++		expect(requests).toEqual([{ maxTokens: 64_000 }]);
++		expect(lastCompaction().method).toBe("handoff");
++	});
++
+ 	describe("with a handoff model that never stops streaming", () => {
+ 		let requests: { maxTokens?: number; sessionId?: string }[];
+ 

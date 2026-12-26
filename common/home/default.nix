@@ -5,6 +5,7 @@ args:
   module,
   pkgs,
   lib,
+  patch,
   ...
 }:
 {
@@ -102,6 +103,13 @@ args:
 
     omp = {
       enable = lib.mkDefault true;
+      package = inputs.omp.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs (prev: {
+        patches = (prev.patches or [ ]) ++ [
+          (patch /omp/001-pr23358-deepseek-midturn-kv-prefix.patch)
+          (patch /omp/002-pr24578-idle-compaction-cache-retention.patch)
+          (patch /omp/003-pr23918-handoff-summary-max-tokens.patch)
+        ];
+      });
       settings = {
         startup = {
           quiet = true;
