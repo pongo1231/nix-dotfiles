@@ -1,8 +1,8 @@
 diff --git a/mm/gup.c b/mm/gup.c
-index ace9e6832..217a108e9 100644
+index ace9e6832..dce2f4fac 100644
 --- a/mm/gup.c
 +++ b/mm/gup.c
-@@ -618,15 +618,15 @@
+@@ -618,15 +618,15 @@ static inline bool can_follow_write_common(struct page *page,
  	return page && PageAnon(page) && PageAnonExclusive(page);
  }
  
@@ -22,7 +22,7 @@ index ace9e6832..217a108e9 100644
  	 * then get_dump_page() will return NULL to leave a hole in the dump.
  	 * But we can only make this optimization where a hole would surely
  	 * be zero-filled if handle_mm_fault() actually did handle it.
-@@ -635,14 +635,50 @@
+@@ -635,12 +635,12 @@ static struct page *no_page_table(struct vm_area_struct *vma,
  		struct hstate *h = hstate_vma(vma);
  
  		if (!hugetlbfs_pagecache_present(h, vma, address))
@@ -37,46 +37,69 @@ index ace9e6832..217a108e9 100644
 +	return 0;
  }
  
-+static void gup_fill_pages(struct vm_area_struct *vma, unsigned long address,
-+		struct page *page, unsigned long nr, struct page **pages)
+ static unsigned long gup_pages_not_requiring_unshare(
+@@ -650,11 +650,12 @@ static unsigned long gup_pages_not_requiring_unshare(
+ 	unsigned int i;
+ 
+ 	/*
+-	 * FOLL_WRITE is implicitly handled correctly as the page table entry
+-	 * has to be writable -- and if it references (part of) an anonymous
+-	 * folio, that part is required to be marked exclusive.
++	 * A read-only PTE can map a shared anonymous page. Pinning
++	 * one without unsharing it first leaves the pin holder behind on
++	 * the old page once a later write fault copies it elsewhere.
++	 * Only short term read accesses can skip the per-page check below.
+ 	 */
+-	if ((flags & (FOLL_WRITE | FOLL_PIN)) != FOLL_PIN)
++	if (!(flags & (FOLL_WRITE | FOLL_PIN)))
+ 		return nr_pages;
+ 
+ 	/* folio_test_anon(folio) is stable until folio gets freed. */
+@@ -720,6 +721,43 @@ static inline bool gup_must_unshare(struct vm_area_struct *vma,
+ 	return gup_pages_not_requiring_unshare(vma, flags, folio, page, 1) != 1;
+ }
+ 
++/*
++ * Store @nr_pages consecutive pages starting at @page into @pages.
++ * The caller must hold at least one reference on the folio, so it
++ * cannot go away, or get split while the array is filled.
++ *
++ * Some GUP users only fault pages in and pass no pages array.
++ */
++static void gup_fill_pages(struct page **pages, struct page *page,
++		unsigned long nr_pages)
 +{
 +	unsigned long i;
 +
 +	if (!pages)
 +		return;
 +
-+	for (i = 0; i < nr; i++) {
-+		struct page *subpage = page + i;
-+
-+		pages[i] = subpage;
-+		flush_anon_page(vma, subpage, address + i * PAGE_SIZE);
-+		flush_dcache_page(subpage);
-+	}
++	for (i = 0; i < nr_pages; i++)
++		pages[i] = page + i;
 +}
 +
 +/*
-+ * Flush the caches for @nr pages stored in @pages. The caller already
-+ * holds folio references, so the pages cannot go away; this runs
-+ * without any page table lock held.
++ * Flush the caches for @nr_pages pages stored in @pages. The caller
++ * already holds folio references on the pages.
 + */
 +static void gup_flush_pages(struct vm_area_struct *vma, unsigned long address,
-+		struct page **pages, unsigned long nr)
++		struct page **pages, unsigned long nr_pages)
 +{
 +	unsigned long i;
 +
 +	if (!pages)
 +		return;
 +
-+	for (i = 0; i < nr; i++) {
++	for (i = 0; i < nr_pages; i++) {
 +		flush_anon_page(vma, pages[i], address + i * PAGE_SIZE);
 +		flush_dcache_page(pages[i]);
 +	}
 +}
 +
- static unsigned long gup_pages_not_requiring_unshare(
- 		struct vm_area_struct *vma, unsigned int flags,
- 		struct folio *folio, struct page *page, unsigned long nr_pages)
-@@ -733,37 +769,42 @@
+ #ifdef CONFIG_PGTABLE_HAS_HUGE_LEAVES
+ /* FOLL_FORCE can write to even unwritable PUDs in COW mappings. */
+ static inline bool can_follow_write_pud(pud_t pud, struct page *page,
+@@ -733,37 +771,40 @@ static inline bool can_follow_write_pud(pud_t pud, struct page *page,
  	return can_follow_write_common(page, vma, flags);
  }
  
@@ -111,10 +134,10 @@ index ace9e6832..217a108e9 100644
  	if (!pud_write(pud) && gup_must_unshare(vma, flags, folio, page))
 -		return ERR_PTR(-EMLINK);
 +		return -EMLINK;
++
++	nr = min(HPAGE_PUD_NR - off, PFN_DOWN(end - addr));
  
 -	ret = try_grab_folio(folio, 1, flags);
-+	nr = min(HPAGE_PUD_NR - off, PFN_DOWN(end - addr));
-+
 +	ret = try_grab_folio(folio, nr, flags);
  	if (ret)
 -		page = ERR_PTR(ret);
@@ -123,14 +146,12 @@ index ace9e6832..217a108e9 100644
 +		return ret;
  
 -	return page;
-+	if (pages)
-+		pages[0] = page;
-+
++	gup_fill_pages(pages, page, nr);
 +	return nr;
  }
  
  /* FOLL_FORCE can write to even unwritable PMDs in COW mappings. */
-@@ -784,15 +825,15 @@
+@@ -784,15 +825,15 @@ static inline bool can_follow_write_pmd(pmd_t pmd, struct page *page,
  	return !userfaultfd_huge_pmd_wp(vma, pmd);
  }
  
@@ -150,7 +171,7 @@ index ace9e6832..217a108e9 100644
  	int ret;
  
  	assert_spin_locked(pmd_lockptr(mm, pmd));
-@@ -802,50 +843,54 @@
+@@ -802,50 +843,53 @@ static struct page *follow_huge_pmd(struct vm_area_struct *vma,
  
  	if ((flags & FOLL_WRITE) &&
  	    !can_follow_write_pmd(pmdval, page, vma, flags))
@@ -190,11 +211,10 @@ index ace9e6832..217a108e9 100644
 -	page += (addr & ~HPAGE_PMD_MASK) >> PAGE_SHIFT;
 -	*page_mask = HPAGE_PMD_NR - 1;
 +	page += off;
++
++	gup_fill_pages(pages, page, nr);
  
 -	return page;
-+	if (pages)
-+		pages[0] = page;
-+
 +	return nr;
  }
  
@@ -223,7 +243,7 @@ index ace9e6832..217a108e9 100644
  }
  #endif	/* CONFIG_PGTABLE_HAS_HUGE_LEAVES */
  
-@@ -888,109 +933,216 @@
+@@ -888,109 +932,234 @@ static inline bool can_follow_write_pte(pte_t pte, struct page *page,
  	return !userfaultfd_pte_wp(vma, pte);
  }
  
@@ -232,14 +252,12 @@ index ace9e6832..217a108e9 100644
 +/*
 + * Grab a folio reference for @nr pages starting at @page, mark the folio
 + * accessed (and dirty for FOLL_WRITE), and store the pages for the caller.
-+ * The caller flushes the caches after dropping the page table lock.
++ * The caller (__get_user_pages()) flushes the caches with gup_flush_pages().
 + */
-+static long gup_grab_folio_pages(struct folio *folio,
++static long gup_grab_fill_folio_pages(struct folio *folio,
 +		struct page *page, unsigned long nr, bool dirty,
 +		unsigned int flags, struct page **pages)
- {
--	struct mm_struct *mm = vma->vm_mm;
-+	unsigned long i;
++{
 +	long ret;
 +
 +	/* try_grab_folio() does nothing unless FOLL_GET or FOLL_PIN is set. */
@@ -270,10 +288,7 @@ index ace9e6832..217a108e9 100644
 +		folio_mark_accessed(folio);
 +	}
 +
-+	if (pages) {
-+		for (i = 0; i < nr; i++)
-+			pages[i] = page + i;
-+	}
++	gup_fill_pages(pages, page, nr);
 +
 +	return 0;
 +}
@@ -285,8 +300,9 @@ index ace9e6832..217a108e9 100644
 + */
 +static long gup_lookup_pte(struct vm_area_struct *vma, unsigned long address,
 +		pte_t *ptep, pte_t pte, unsigned int flags, struct page **pagep)
-+{
- 	struct folio *folio;
+ {
+-	struct mm_struct *mm = vma->vm_mm;
+-	struct folio *folio;
  	struct page *page;
 -	spinlock_t *ptl;
 -	pte_t *ptep, pte;
@@ -323,8 +339,7 @@ index ace9e6832..217a108e9 100644
  			/* Avoid special (like zero) pages in core dumps */
 -			page = ERR_PTR(-EFAULT);
 -			goto out;
-+			return -EFAULT;
- 		}
+-		}
 -
 -		if (is_zero_pfn(pte_pfn(pte))) {
 -			page = pte_page(pte);
@@ -332,18 +347,20 @@ index ace9e6832..217a108e9 100644
 -			ret = follow_pfn_pte(vma, address, ptep, flags);
 -			page = ERR_PTR(ret);
 -			goto out;
--		}
++			return -EFAULT;
+ 		}
 +		if (!is_zero_pfn(pte_pfn(pte)))
 +			return follow_pfn_pte(vma, address, ptep, flags);
 +		page = pte_page(pte);
  	}
- 	folio = page_folio(page);
+-	folio = page_folio(page);
  
 -	if (!pte_write(pte) && gup_must_unshare(vma, flags, folio, page)) {
 -		page = ERR_PTR(-EMLINK);
 -		goto out;
 -	}
-+	if (!pte_write(pte) && gup_must_unshare(vma, flags, folio, page))
++	if (!pte_write(pte) &&
++	    gup_must_unshare(vma, flags, page_folio(page), page))
 +		return -EMLINK;
  
  	VM_WARN_ON_ONCE_PAGE((flags & FOLL_PIN) && PageAnon(page) &&
@@ -354,49 +371,58 @@ index ace9e6832..217a108e9 100644
 -	if (unlikely(ret)) {
 -		page = ERR_PTR(ret);
 -		goto out;
--	}
 +	*pagep = page;
 +	return 0;
 +}
++
++/*
++ * Return how many PTEs map consecutive pages of the same folio and can be
++ * committed as one run. Always at least 1.
++ *
++ * The scan covers PTE bits only; a read-only run is then trimmed to the
++ * leading pages that need no unsharing, so a mixed-exclusivity batch
++ * commits its exclusive prefix and the fault path unshares each
++ * remaining follower in turn. A zero return means even the head page
++ * needs unsharing, and the caller must fault it in instead.
++ *
++ * @fpb_flags selects the scan: slow GUP merges young/dirty so
++ * folio_mark_dirty() sees any dirty PTE in the run; fast GUP scans
++ * locklessly and revalidates the run after grabbing it. @vma is only
++ * needed for FPB_MERGE_WRITE and may be NULL otherwise.
++ */
++static unsigned long gup_pte_batch_len(struct vm_area_struct *vma,
++		unsigned long address, unsigned long walk_end,
++		struct folio *folio, pte_t *ptep, pte_t *batch_pte,
++		unsigned int flags, fpb_t fpb_flags)
++{
++	unsigned long max, nr = 1;
++
++	if (folio_test_large(folio)) {
++		max = (walk_end - address) >> PAGE_SHIFT;
++		if (max > 1)
++			nr = folio_pte_batch_flags(folio, vma, ptep,
++						   batch_pte, max, fpb_flags);
+ 	}
  
--	/*
+ 	/*
 -	 * We need to make the page accessible if and only if we are going
 -	 * to access its content (the FOLL_PIN case).  Please see
 -	 * Documentation/core-api/pin_user_pages.rst for details.
--	 */
++	 * Read-only runs are trimmed to the leading pages that need no
++	 * unsharing; a zero return means even the head page needs
++	 * unsharing, and the caller must fault it in instead. Writable
++	 * runs need no repeat: a writable anon page is exclusive.
+ 	 */
 -	if (flags & FOLL_PIN) {
 -		ret = arch_make_folio_accessible(folio);
 -		if (ret) {
 -			unpin_user_page(page);
 -			page = ERR_PTR(ret);
 -			goto out;
-+/*
-+ * Return how many PTEs map consecutive pages of the same folio and can be
-+ * committed as one run. Always at least 1.
-+ *
-+ * The write-fault and unshare checks in gup_lookup_pte() are per PTE, but a
-+ * writable run needs no repeat: a writable anon page is exclusive. A read-only
-+ * run under FOLL_WRITE or FOLL_PIN does need the per-page check, so it stays
-+ * one page at a time.
-+ */
-+static unsigned long gup_pte_batch_len(struct vm_area_struct *vma,
-+		unsigned long address, unsigned long walk_end,
-+		struct folio *folio, pte_t *ptep, pte_t *batch_pte, unsigned int flags)
-+{
-+	unsigned long max;
-+
-+	if (!folio_test_large(folio))
-+		return 1;
-+	if (!pte_write(*batch_pte) && (flags & (FOLL_WRITE | FOLL_PIN)))
-+		return 1;
-+
-+	max = (walk_end - address) >> PAGE_SHIFT;
-+	if (max <= 1)
-+		return 1;
-+
-+	/* Merge young/dirty across batch so folio_mark_dirty sees any dirty. */
-+	return folio_pte_batch_flags(folio, vma, ptep, batch_pte, max,
-+				     FPB_RESPECT_WRITE | FPB_MERGE_YOUNG_DIRTY);
++	if (!pte_write(*batch_pte))
++		nr = gup_pages_not_requiring_unshare(vma, flags, folio,
++						     pte_page(*batch_pte), nr);
++	return nr;
 +}
 +
 +/*
@@ -414,19 +440,23 @@ index ace9e6832..217a108e9 100644
 +		unsigned int flags, struct page **pages)
 +{
 +	struct mm_struct *mm = vma->vm_mm;
-+	bool need_no_page_table = false;
++	bool pte_is_none = false;
 +	pte_t *ptep, *orig_ptep;
-+	unsigned long walk_end, base;
++	unsigned long walk_end;
 +	unsigned long nr = 0;
 +	spinlock_t *ptl;
 +	long ret = 0;
 +
 +	orig_ptep = ptep = pte_offset_map_lock(mm, pmd, address, &ptl);
++	/* The PMD entry is empty. */
 +	if (!ptep)
 +		return no_page_table(vma, flags, address);
 +
-+	base = address;
-+	walk_end = min(pmd_addr_end(address, end), vma->vm_end);
++	/* Clamp the walk to the VMA end or PMD boundary. */
++	walk_end = min((address & PMD_MASK) + PTRS_PER_PTE * PAGE_SIZE,
++		       vma->vm_end);
++	if (end > address && walk_end > end)
++		walk_end = end;
 +
 +	for (; address < walk_end; address += PAGE_SIZE, ptep++) {
 +		pte_t pte = ptep_get(ptep);
@@ -435,17 +465,13 @@ index ace9e6832..217a108e9 100644
 +		unsigned long batch;
 +		pte_t batch_pte;
 +
-+		ret = gup_lookup_pte(vma, address, ptep, pte, flags, &page);
-+		if (ret || !page) {
-+			/*
-+			 * no_page_table() may look up the page cache, so it
-+			 * cannot run under the PTE lock. A none PTE returns
-+			 * from gup_lookup_pte() before any write check runs,
-+			 * so this is the same call the old code made -- not a
-+			 * new failure mode for FOLL_WRITE.
-+			 */
-+			if (!ret && pte_none(pte))
-+				need_no_page_table = true;
++		/*
++		 * no_page_table() may access the page cache for a
++		 * hugetlb VMA, which cannot be done under the PTL,
++		 * so defer it until the lock is dropped.
++		 */
++		if (pte_none(pte)) {
++			pte_is_none = true;
 +			break;
  		}
 -	}
@@ -453,25 +479,39 @@ index ace9e6832..217a108e9 100644
 -		if ((flags & FOLL_WRITE) &&
 -		    !pte_dirty(pte) && !folio_test_dirty(folio))
 -			folio_mark_dirty(folio);
++
++		ret = gup_lookup_pte(vma, address, ptep, pte, flags, &page);
++		if (ret || !page)
++			break;
 +		folio = page_folio(page);
 +		batch_pte = pte;
 +
 +		batch = gup_pte_batch_len(vma, address, walk_end, folio,
-+					 ptep, &batch_pte, flags);
-+		ret = gup_grab_folio_pages(folio, page, batch,
-+					   pte_dirty(batch_pte), flags,
-+					   pages ? pages + nr : NULL);
-+		if (ret)
-+			break;
-+		nr += batch;
++					 ptep, &batch_pte, flags,
++					 FPB_RESPECT_WRITE |
++					 FPB_MERGE_YOUNG_DIRTY);
  		/*
 -		 * pte_mkyoung() would be more correct here, but atomic care
 -		 * is needed to avoid losing the dirty bit: it is easier to use
 -		 * folio_mark_accessed().
-+		 * The loop's own increment covers one PTE; skip
-+		 * the rest of the batch.
++		 * Break out if the helper says the pages are not
++		 * usable as-is.
  		 */
 -		folio_mark_accessed(folio);
++		if (!batch) {
++			ret = 0;
++			break;
++		}
++		ret = gup_grab_fill_folio_pages(folio, page, batch,
++					     pte_dirty(batch_pte), flags,
++					     pages ? pages + nr : NULL);
++		if (ret)
++			break;
++		nr += batch;
++		/*
++		 * The loop's own increment covers one PTE; skip
++		 * the rest of the batch.
++		 */
 +		ptep += batch - 1;
 +		address += (batch - 1) * PAGE_SIZE;
  	}
@@ -485,11 +525,9 @@ index ace9e6832..217a108e9 100644
 -	return no_page_table(vma, flags, address);
 +	pte_unmap_unlock(orig_ptep, ptl);
 +
-+	if (nr) {
-+		gup_flush_pages(vma, base, pages, nr);
++	if (nr)
 +		return nr;
-+	}
-+	if (need_no_page_table)
++	if (pte_is_none)
 +		return no_page_table(vma, flags, address);
 +	return ret;
  }
@@ -498,8 +536,7 @@ index ace9e6832..217a108e9 100644
 -		unsigned long address, pud_t *pudp, pud_t pud,
 -		unsigned int flags, unsigned long *page_mask)
 +static long follow_pmd_mask(struct vm_area_struct *vma,
-+		unsigned long address, unsigned long end,
-+		pud_t *pudp, pud_t pud,
++		unsigned long address, unsigned long end, pud_t *pudp, pud_t pud,
 +		unsigned int flags, struct page **pages)
  {
  	pmd_t *pmd, pmdval;
@@ -509,7 +546,7 @@ index ace9e6832..217a108e9 100644
  	struct mm_struct *mm = vma->vm_mm;
  
  	if (unlikely(pud_bad(pud)))
-@@ -1003,7 +1155,7 @@
+@@ -1003,7 +1172,7 @@ static struct page *follow_pmd_mask(struct vm_area_struct *vma,
  	if (!pmd_present(pmdval))
  		return no_page_table(vma, flags, address);
  	if (likely(!pmd_leaf(pmdval)))
@@ -518,7 +555,7 @@ index ace9e6832..217a108e9 100644
  
  	if (pmd_protnone(pmdval) && !gup_can_follow_protnone(vma, flags))
  		return no_page_table(vma, flags, address);
-@@ -1016,28 +1168,36 @@
+@@ -1016,28 +1185,27 @@ static struct page *follow_pmd_mask(struct vm_area_struct *vma,
  	}
  	if (unlikely(!pmd_leaf(pmdval))) {
  		spin_unlock(ptl);
@@ -538,14 +575,6 @@ index ace9e6832..217a108e9 100644
 +	ret = follow_huge_pmd(vma, address, end, pmd, flags, pages);
  	spin_unlock(ptl);
 -	return page;
-+
-+	/*
-+	 * The ref is already held, so the page cannot go away: fill the
-+	 * array and flush caches without the pmd lock.
-+	 */
-+	if (ret > 0 && pages)
-+		gup_fill_pages(vma, address, pages[0], ret, pages);
-+
 +	return ret;
  }
  
@@ -554,9 +583,8 @@ index ace9e6832..217a108e9 100644
 -				    unsigned int flags,
 -				    unsigned long *page_mask)
 +static long follow_pud_mask(struct vm_area_struct *vma,
-+		unsigned long address, unsigned long end,
-+		p4d_t *p4dp, unsigned int flags,
-+		struct page **pages)
++		unsigned long address, unsigned long end, p4d_t *p4dp,
++		unsigned int flags, struct page **pages)
  {
  	pud_t *pudp, pud;
  	spinlock_t *ptl;
@@ -565,40 +593,28 @@ index ace9e6832..217a108e9 100644
  	struct mm_struct *mm = vma->vm_mm;
  
  	pudp = pud_offset(p4dp, address);
-@@ -1045,7 +1205,8 @@
+@@ -1045,7 +1213,7 @@ static struct page *follow_pud_mask(struct vm_area_struct *vma,
  	if (!pud_present(pud))
  		return no_page_table(vma, flags, address);
  	if (!pud_leaf(pud))
 -		return follow_pmd_mask(vma, address, pudp, pud, flags, page_mask);
-+		return follow_pmd_mask(vma, address, end, pudp, pud,
-+				       flags, pages);
++		return follow_pmd_mask(vma, address, end, pudp, pud, flags, pages);
  
  	ptl = pud_lock(mm, pudp);
  	pud = *pudp;
-@@ -1055,18 +1216,28 @@
+@@ -1055,18 +1223,17 @@ static struct page *follow_pud_mask(struct vm_area_struct *vma,
  	}
  	if (unlikely(!pud_leaf(pud))) {
  		spin_unlock(ptl);
 -		return follow_pmd_mask(vma, address, pudp, pud, flags, page_mask);
-+		return follow_pmd_mask(vma, address, end, pudp, pud,
-+				       flags, pages);
++		return follow_pmd_mask(vma, address, end, pudp, pud, flags, pages);
  	}
  
 -	page = follow_huge_pud(vma, address, pudp, flags, page_mask);
 +	ret = follow_huge_pud(vma, address, end, pudp, flags, pages);
  	spin_unlock(ptl);
 -	return page;
-+	/*
-+	 * The ref is already held, so the page cannot go away: fill
-+	 * the array and flush caches without the lock. A 1 GB folio
-+	 * can be up to HPAGE_PUD_NR pages, too long to flush under a
-+	 * spinlock.
-+	 */
-+	if (ret > 0 && pages)
-+		gup_fill_pages(vma, address, pages[0], ret, pages);
-+	if (ret)
-+		return ret;
-+	return no_page_table(vma, flags, address);
++	return ret;
  }
  
 -static struct page *follow_p4d_mask(struct vm_area_struct *vma,
@@ -606,12 +622,12 @@ index ace9e6832..217a108e9 100644
 -				    unsigned int flags,
 -				    unsigned long *page_mask)
 +static long follow_p4d_mask(struct vm_area_struct *vma,
-+		unsigned long address, unsigned long end,
-+		pgd_t *pgdp, unsigned int flags, struct page **pages)
++		unsigned long address, unsigned long end, pgd_t *pgdp,
++		unsigned int flags, struct page **pages)
  {
  	p4d_t *p4dp, p4d;
  
-@@ -1077,15 +1248,18 @@
+@@ -1077,15 +1244,18 @@ static struct page *follow_p4d_mask(struct vm_area_struct *vma,
  	if (!p4d_present(p4d) || p4d_bad(p4d))
  		return no_page_table(vma, flags, address);
  
@@ -633,7 +649,7 @@ index ace9e6832..217a108e9 100644
   *
   * @flags can have FOLL_ flags set, defined in <linux/mm.h>
   *
-@@ -1094,33 +1268,32 @@
+@@ -1094,33 +1264,32 @@ static struct page *follow_p4d_mask(struct vm_area_struct *vma,
   * trigger a fault with FAULT_FLAG_UNSHARE set. Note that unsharing is only
   * relevant with FOLL_PIN and !FOLL_WRITE.
   *
@@ -679,7 +695,7 @@ index ace9e6832..217a108e9 100644
  }
  
  static int get_gate_page(struct mm_struct *mm, unsigned long address,
-@@ -1454,7 +1627,6 @@
+@@ -1454,7 +1623,6 @@ static long __get_user_pages(struct mm_struct *mm,
  {
  	long ret = 0, i = 0;
  	struct vm_area_struct *vma = NULL;
@@ -687,7 +703,7 @@ index ace9e6832..217a108e9 100644
  
  	if (!nr_pages)
  		return 0;
-@@ -1469,7 +1641,7 @@
+@@ -1469,7 +1637,7 @@ static long __get_user_pages(struct mm_struct *mm,
  
  	do {
  		struct page *page;
@@ -696,22 +712,20 @@ index ace9e6832..217a108e9 100644
  
  		/* first iteration or cross vma bound */
  		if (!vma || start >= vma->vm_end) {
-@@ -1496,8 +1668,12 @@
+@@ -1496,8 +1664,10 @@ static long __get_user_pages(struct mm_struct *mm,
  						pages ? &page : NULL);
  				if (ret)
  					goto out;
 -				page_mask = 0;
 -				goto next_page;
-+				gup_fill_pages(vma, start, page, 1,
-+					       pages ? pages + i : NULL);
-+				i++;
-+				start += PAGE_SIZE;
-+				nr_pages--;
-+				continue;
++				if (pages)
++					pages[i] = page;
++				nr = 1;
++				goto fill_flush;
  			}
  
  			if (!vma) {
-@@ -1519,10 +1695,11 @@
+@@ -1519,10 +1689,11 @@ static long __get_user_pages(struct mm_struct *mm,
  		}
  		cond_resched();
  
@@ -726,7 +740,7 @@ index ace9e6832..217a108e9 100644
  			switch (ret) {
  			case 0:
  				goto retry;
-@@ -1536,70 +1713,30 @@
+@@ -1536,70 +1707,38 @@ static long __get_user_pages(struct mm_struct *mm,
  				goto out;
  			}
  			BUG();
@@ -737,8 +751,7 @@ index ace9e6832..217a108e9 100644
  			 * struct page. If the caller expects **pages to be
  			 * filled in, bail out now, because that can't be done
 -			 * for this page.
-+			 * for this page. Otherwise advance by the one page
-+			 * follow_page_mask() looked at.
++			 * for this page. Otherwise, skip to the next page.
  			 */
  			if (pages) {
 -				ret = PTR_ERR(page);
@@ -803,9 +816,106 @@ index ace9e6832..217a108e9 100644
 -		i += page_increm;
 -		start += page_increm * PAGE_SIZE;
 -		nr_pages -= page_increm;
++	fill_flush:
++		/*
++		 * The run is already stored and references on all of it are
++		 * held; the array may span several folios, so it cannot be
++		 * re-derived from the first page here. Only flush the caches
++		 * without any page table lock held.
++		 */
++		if (pages)
++			gup_flush_pages(vma, start, pages + i, nr);
 +		i += nr;
 +		start += nr * PAGE_SIZE;
 +		nr_pages -= nr;
  	} while (nr_pages);
  out:
  	return i ? i : ret;
+@@ -2971,9 +3110,6 @@ static unsigned long gup_fast_pte_range(pmd_t pmd, pmd_t *pmdp,
+ 	do {
+ 		pte_t pte = ptep_get_lockless(ptep);
+ 		struct page *page;
+-		unsigned long i;
+-
+-		nr_batch = 1;
+ 
+ 		/*
+ 		 * Always fallback to ordinary GUP on PROT_NONE-mapped pages:
+@@ -3014,20 +3150,15 @@ static unsigned long gup_fast_pte_range(pmd_t pmd, pmd_t *pmdp,
+ 		if (!gup_fast_folio_allowed(folio, flags))
+ 			goto out;
+ 
+-		if (folio_test_large(folio))
+-			/*
+-			 * The reference acquired above keeps the folio stable
+-			 * for the following checks.
+-			 */
+-			nr_batch = folio_pte_batch_flags(folio, NULL, ptep, &pte,
+-							 (end - addr) >> PAGE_SHIFT,
+-							 FPB_LOCKLESS | FPB_RESPECT_WRITE);
+-
+-		if (!pte_write(pte)) {
+-			nr_batch = gup_pages_not_requiring_unshare(NULL, flags, folio, page, nr_batch);
+-			if (!nr_batch)
+-				goto out;
+-		}
++		/*
++		 * The reference acquired above keeps the folio stable
++		 * for the following checks.
++		 */
++		nr_batch = gup_pte_batch_len(NULL, addr, end, folio,
++					     ptep, &pte, flags,
++					     FPB_LOCKLESS | FPB_RESPECT_WRITE);
++		if (!nr_batch)
++			goto out;
+ 
+ 		/*
+ 		 * We need to make the page accessible if and only if we are
+@@ -3042,8 +3173,7 @@ static unsigned long gup_fast_pte_range(pmd_t pmd, pmd_t *pmdp,
+ 			nr_batch = 1;
+ 
+ 		folio_inc_lru_refs_fast(folio);
+-		for (i = 0; i < nr_batch; i++)
+-			pages[nr_pages + i] = page + i;
++		gup_fill_pages(pages + nr_pages, page, nr_batch);
+ 		nr_pages += nr_batch;
+ 		folio = NULL;
+ 	} while (ptep += nr_batch, addr += nr_batch * PAGE_SIZE, addr != end);
+@@ -3079,7 +3209,7 @@ static unsigned long gup_fast_pmd_leaf(pmd_t orig, pmd_t *pmdp,
+ {
+ 	struct page *mapped_page, *page;
+ 	struct folio *folio;
+-	unsigned long nr_pages, i;
++	unsigned long nr_pages;
+ 
+ 	/* See gup_fast_pte_range() */
+ 	if (pmd_protnone(orig))
+@@ -3114,8 +3244,7 @@ static unsigned long gup_fast_pmd_leaf(pmd_t orig, pmd_t *pmdp,
+ 		return 0;
+ 	}
+ 
+-	for (i = 0; i < nr_pages; i++)
+-		*(pages++) = page++;
++	gup_fill_pages(pages, page, nr_pages);
+ 	folio_inc_lru_refs_fast(folio);
+ 	return nr_pages;
+ }
+@@ -3126,7 +3255,7 @@ static unsigned long gup_fast_pud_leaf(pud_t orig, pud_t *pudp,
+ {
+ 	struct page *mapped_page, *page;
+ 	struct folio *folio;
+-	unsigned long nr_pages, i;
++	unsigned long nr_pages;
+ 
+ 	if (!pud_access_permitted(orig, flags & FOLL_WRITE))
+ 		return 0;
+@@ -3158,8 +3287,7 @@ static unsigned long gup_fast_pud_leaf(pud_t orig, pud_t *pudp,
+ 		return 0;
+ 	}
+ 
+-	for (i = 0; i < nr_pages; i++)
+-		*(pages++) = page++;
++	gup_fill_pages(pages, page, nr_pages);
+ 	folio_inc_lru_refs_fast(folio);
+ 	return nr_pages;
+ }

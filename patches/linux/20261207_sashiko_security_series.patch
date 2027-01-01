@@ -1,7 +1,8 @@
 diff --git a/drivers/edac/altera_edac.c b/drivers/edac/altera_edac.c
+index 12175d0cb..0029e96cc 100644
 --- a/drivers/edac/altera_edac.c
 +++ b/drivers/edac/altera_edac.c
-@@ -672,8 +672,10 @@
+@@ -672,8 +672,10 @@ static void altr_create_edacdev_dbgfs(struct edac_device_ctl_info *edac_dci,
  
  	if (!edac_debugfs_create_file("altr_trigger", S_IWUSR,
  				      drvdata->debugfs_dir, edac_dci,
@@ -13,7 +14,7 @@ diff --git a/drivers/edac/altera_edac.c b/drivers/edac/altera_edac.c
  }
  
  static const struct of_device_id altr_edac_device_of_match[] = {
-@@ -1480,6 +1482,17 @@
+@@ -1480,6 +1482,17 @@ static const struct edac_device_prv_data a10_qspiecc_data = {
  
  #ifdef CONFIG_EDAC_ALTERA_SDMMC
  
@@ -31,7 +32,7 @@ diff --git a/drivers/edac/altera_edac.c b/drivers/edac/altera_edac.c
  static const struct edac_device_prv_data a10_sdmmceccb_data;
  static int altr_portb_setup(struct altr_edac_device_dev *device)
  {
-@@ -1516,6 +1529,9 @@
+@@ -1516,6 +1529,9 @@ static int altr_portb_setup(struct altr_edac_device_dev *device)
  	/* Initialize the PortB EDAC device structure from PortA structure */
  	altdev = dci->pvt_info;
  	*altdev = *device;
@@ -41,7 +42,7 @@ diff --git a/drivers/edac/altera_edac.c b/drivers/edac/altera_edac.c
  
  	if (!devres_open_group(device->edac->dev, altr_portb_setup, GFP_KERNEL)) {
  		edac_device_free_ctl_info(dci);
-@@ -1523,12 +1539,18 @@
+@@ -1523,12 +1539,18 @@ static int altr_portb_setup(struct altr_edac_device_dev *device)
  		return -ENOMEM;
  	}
  
@@ -61,7 +62,7 @@ diff --git a/drivers/edac/altera_edac.c b/drivers/edac/altera_edac.c
  	dci->ctl_name = "Altera ECC Manager";
  	dci->mod_name = ecc_name;
  	dci->dev_name = ecc_name;
-@@ -1598,12 +1620,10 @@
+@@ -1598,12 +1620,10 @@ static int altr_portb_setup(struct altr_edac_device_dev *device)
  
  err_release_group_1:
  	/*
@@ -77,9 +78,10 @@ diff --git a/drivers/edac/altera_edac.c b/drivers/edac/altera_edac.c
  	edac_printk(KERN_ERR, EDAC_DEVICE,
  		    "%s:Error setting up EDAC device: %d\n", ecc_name, rc);
 diff --git a/drivers/edac/amd64_edac.c b/drivers/edac/amd64_edac.c
+index 46398be43..525af3d42 100644
 --- a/drivers/edac/amd64_edac.c
 +++ b/drivers/edac/amd64_edac.c
-@@ -4032,8 +4032,10 @@
+@@ -4032,8 +4032,10 @@ static int probe_one_instance(unsigned int nid)
  		} else
  			amd64_warn("Forcing ECC on!\n");
  
@@ -92,9 +94,10 @@ diff --git a/drivers/edac/amd64_edac.c b/drivers/edac/amd64_edac.c
  
  	ret = init_one_instance(pvt);
 diff --git a/drivers/edac/edac_pci.c b/drivers/edac/edac_pci.c
+index 327994a95..dbe5d4dee 100644
 --- a/drivers/edac/edac_pci.c
 +++ b/drivers/edac/edac_pci.c
-@@ -43,6 +43,7 @@
+@@ -43,6 +43,7 @@ struct edac_pci_ctl_info *edac_pci_alloc_ctl_info(unsigned int sz_pvt,
  	}
  
  	pci->op_state = OP_ALLOC;
@@ -103,9 +106,10 @@ diff --git a/drivers/edac/edac_pci.c b/drivers/edac/edac_pci.c
  	snprintf(pci->name, strlen(edac_pci_name) + 1, "%s", edac_pci_name);
  
 diff --git a/drivers/edac/edac_pci.h b/drivers/edac/edac_pci.h
+index 3f47cd9b2..8cf0087bc 100644
 --- a/drivers/edac/edac_pci.h
 +++ b/drivers/edac/edac_pci.h
-@@ -85,6 +85,7 @@
+@@ -85,6 +85,7 @@ struct edac_pci_ctl_info {
  	 * device this structure controls
  	 */
  	struct kobject kobj;
@@ -113,7 +117,7 @@ diff --git a/drivers/edac/edac_pci.h b/drivers/edac/edac_pci.h
  };
  
  #define to_edac_pci_ctl_work(w) \
-@@ -247,6 +248,8 @@
+@@ -247,6 +248,8 @@ extern struct edac_pci_ctl_info *edac_pci_create_generic_ctl(
   */
  extern void edac_pci_release_generic_ctl(struct edac_pci_ctl_info *pci);
  
@@ -123,9 +127,10 @@ diff --git a/drivers/edac/edac_pci.h b/drivers/edac/edac_pci.h
   * edac_pci_create_sysfs
   *	Create the controls/attributes for the specified EDAC PCI device
 diff --git a/drivers/edac/edac_pci_sysfs.c b/drivers/edac/edac_pci_sysfs.c
+index 9f437f648..a0ae24303 100644
 --- a/drivers/edac/edac_pci_sysfs.c
 +++ b/drivers/edac/edac_pci_sysfs.c
-@@ -81,8 +81,10 @@
+@@ -81,8 +81,10 @@ static void edac_pci_instance_release(struct kobject *kobj)
  	pci = to_instance(kobj);
  
  	/* decrement reference count on top main kobj */
@@ -137,7 +142,7 @@ diff --git a/drivers/edac/edac_pci_sysfs.c b/drivers/edac/edac_pci_sysfs.c
  	kfree(pci);	/* Free the control struct */
  }
  
-@@ -149,6 +151,11 @@
+@@ -149,6 +151,11 @@ static struct kobj_type ktype_pci_instance = {
  	.default_groups = pci_instance_groups,
  };
  
@@ -149,7 +154,7 @@ diff --git a/drivers/edac/edac_pci_sysfs.c b/drivers/edac/edac_pci_sysfs.c
  /*
   * edac_pci_create_instance_kobj
   *
-@@ -166,28 +173,21 @@
+@@ -166,28 +173,21 @@ static int edac_pci_create_instance_kobj(struct edac_pci_ctl_info *pci, int idx)
  	 * properly on keeping the module loaded
  	 */
  	main_kobj = kobject_get(edac_pci_top_main_kobj);
@@ -182,7 +187,7 @@ diff --git a/drivers/edac/edac_pci_sysfs.c b/drivers/edac/edac_pci_sysfs.c
  }
  
  /*
-@@ -447,11 +447,14 @@
+@@ -447,11 +447,14 @@ int edac_pci_create_sysfs(struct edac_pci_ctl_info *pci)
  		goto symlink_fail;
  	}
  
@@ -198,7 +203,7 @@ diff --git a/drivers/edac/edac_pci_sysfs.c b/drivers/edac/edac_pci_sysfs.c
  
  unregister_cleanup:
  	edac_pci_main_kobj_teardown();
-@@ -461,20 +464,27 @@
+@@ -461,20 +464,27 @@ int edac_pci_create_sysfs(struct edac_pci_ctl_info *pci)
  
  void edac_pci_remove_sysfs(struct edac_pci_ctl_info *pci)
  {
@@ -235,9 +240,10 @@ diff --git a/drivers/edac/edac_pci_sysfs.c b/drivers/edac/edac_pci_sysfs.c
  
  /************************ PCI error handling *************************/
 diff --git a/drivers/edac/ghes_edac.c b/drivers/edac/ghes_edac.c
+index d80c88818..340c9a318 100644
 --- a/drivers/edac/ghes_edac.c
 +++ b/drivers/edac/ghes_edac.c
-@@ -354,7 +354,8 @@
+@@ -354,7 +354,8 @@ static int ghes_edac_report_mem_error(struct notifier_block *nb,
  	if (mem_err->validation_bits & CPER_MEM_VALID_MODULE_HANDLE) {
  		struct dimm_info *dimm;
  
@@ -248,9 +254,10 @@ diff --git a/drivers/edac/ghes_edac.c b/drivers/edac/ghes_edac.c
  		if (dimm) {
  			e->top_layer = dimm->idx;
 diff --git a/drivers/edac/i82875p_edac.c b/drivers/edac/i82875p_edac.c
+index 59a92a209..d49fb68ed 100644
 --- a/drivers/edac/i82875p_edac.c
 +++ b/drivers/edac/i82875p_edac.c
-@@ -292,14 +292,13 @@
+@@ -292,14 +292,13 @@ static int i82875p_setup_overfl_dev(struct pci_dev *pdev,
  
  		pci_assign_unassigned_bus_resources(dev->bus);
  		pci_bus_add_device(dev);
@@ -267,7 +274,7 @@ diff --git a/drivers/edac/i82875p_edac.c b/drivers/edac/i82875p_edac.c
  	}
  
  	if (pci_request_regions(dev, pci_name(dev))) {
-@@ -316,6 +315,7 @@
+@@ -316,6 +315,7 @@ static int i82875p_setup_overfl_dev(struct pci_dev *pdev,
  		goto fail1;
  	}
  
@@ -275,7 +282,7 @@ diff --git a/drivers/edac/i82875p_edac.c b/drivers/edac/i82875p_edac.c
  	*ovrfl_window = window;
  	return 0;
  
-@@ -326,6 +326,8 @@
+@@ -326,6 +326,8 @@ static int i82875p_setup_overfl_dev(struct pci_dev *pdev,
  fail0:
  	pci_disable_device(dev);
  #endif
@@ -284,7 +291,7 @@ diff --git a/drivers/edac/i82875p_edac.c b/drivers/edac/i82875p_edac.c
  	/* NOTE: the ovrfl proc entry and pci_dev are intentionally left */
  	return 1;
  }
-@@ -463,6 +465,7 @@
+@@ -463,6 +465,7 @@ static int i82875p_probe1(struct pci_dev *pdev, int dev_idx)
  	pci_release_regions(ovrfl_pdev);
  
  	pci_disable_device(ovrfl_pdev);
@@ -293,9 +300,10 @@ diff --git a/drivers/edac/i82875p_edac.c b/drivers/edac/i82875p_edac.c
  	return rc;
  }
 diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
+index 9c0a1e48f..19b432e68 100644
 --- a/drivers/edac/thunderx_edac.c
 +++ b/drivers/edac/thunderx_edac.c
-@@ -42,17 +42,22 @@
+@@ -42,17 +42,22 @@ struct error_descr {
  };
  
  static void decode_register(char *str, size_t size,
@@ -306,12 +314,12 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  {
 -	int ret = 0;
 +	int ret;
- 
++
 +	if (!size)
 +		return;
 +
 +	*str = '\0';
-+
+ 
  	while (descr->type && descr->mask && descr->descr) {
  		if (reg & descr->mask) {
 -			ret = snprintf(str, size, "\n\t%s, %s",
@@ -325,7 +333,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  			str += ret;
  			size -= ret;
  		}
-@@ -725,10 +730,10 @@
+@@ -725,10 +730,10 @@ static int thunderx_lmc_probe(struct pci_dev *pdev,
  		goto err_free;
  	}
  
@@ -340,7 +348,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  	if (ret)
  		goto err_free;
  
-@@ -753,7 +758,7 @@
+@@ -753,7 +758,7 @@ static int thunderx_lmc_probe(struct pci_dev *pdev,
  	if (!l2c_ioaddr) {
  		dev_err(&pdev->dev, "Cannot map L2C_CTL\n");
  		ret = -ENOMEM;
@@ -349,7 +357,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  	}
  
  	lmc->l2c_alias = !(readq(l2c_ioaddr) & L2C_CTL_DISIDXALIAS);
-@@ -763,7 +768,7 @@
+@@ -763,7 +768,7 @@ static int thunderx_lmc_probe(struct pci_dev *pdev,
  	ret = edac_mc_add_mc(mci);
  	if (ret) {
  		dev_err(&pdev->dev, "Cannot add the MC: %d\n", ret);
@@ -358,7 +366,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  	}
  
  	lmc_int = readq(lmc->regs + LMC_INT);
-@@ -785,6 +790,8 @@
+@@ -785,6 +790,8 @@ static int thunderx_lmc_probe(struct pci_dev *pdev,
  
  	return 0;
  
@@ -367,7 +375,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  err_free:
  	pci_set_drvdata(pdev, NULL);
  	edac_mc_free(mci);
-@@ -798,6 +805,7 @@
+@@ -798,6 +805,7 @@ static void thunderx_lmc_remove(struct pci_dev *pdev)
  	struct thunderx_lmc *lmc = mci->pvt_info;
  
  	writeq(LMC_INT_ENA_ALL, lmc->regs + LMC_INT_ENA_W1C);
@@ -375,7 +383,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  
  	edac_mc_del_mc(&pdev->dev);
  	edac_mc_free(mci);
-@@ -1390,18 +1398,17 @@
+@@ -1390,18 +1398,17 @@ static int thunderx_ocx_probe(struct pci_dev *pdev,
  	}
  
  	for (i = 0; i < OCX_INTS; i++) {
@@ -404,7 +412,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  	}
  
  	edac_dev->dev = &pdev->dev;
-@@ -1412,7 +1419,7 @@
+@@ -1412,7 +1419,7 @@ static int thunderx_ocx_probe(struct pci_dev *pdev,
  	ret = edac_device_add_device(edac_dev);
  	if (ret) {
  		dev_err(&pdev->dev, "Cannot add EDAC device: %d\n", ret);
@@ -413,7 +421,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  	}
  
  	if (IS_ENABLED(CONFIG_EDAC_DEBUG)) {
-@@ -1455,6 +1462,9 @@
+@@ -1455,6 +1462,9 @@ static int thunderx_ocx_probe(struct pci_dev *pdev,
  	writeq(OCX_COM_INT_ENA_ALL, ocx->regs + OCX_COM_INT_ENA_W1S);
  
  	return 0;
@@ -423,7 +431,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  err_free:
  	edac_device_free_ctl_info(edac_dev);
  
-@@ -1474,6 +1484,9 @@
+@@ -1474,6 +1484,9 @@ static void thunderx_ocx_remove(struct pci_dev *pdev)
  		       ocx->regs + OCX_COM_LINKX_INT_ENA_W1C(i));
  	}
  
@@ -433,7 +441,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  	edac_debugfs_remove_recursive(ocx->debugfs);
  
  	edac_device_del_device(&pdev->dev);
-@@ -2025,11 +2038,11 @@
+@@ -2025,11 +2038,11 @@ static int thunderx_l2c_probe(struct pci_dev *pdev,
  		goto err_free;
  	}
  
@@ -450,7 +458,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  	if (ret)
  		goto err_free;
  
-@@ -2041,7 +2054,7 @@
+@@ -2041,7 +2054,7 @@ static int thunderx_l2c_probe(struct pci_dev *pdev,
  	ret = edac_device_add_device(edac_dev);
  	if (ret) {
  		dev_err(&pdev->dev, "Cannot add EDAC device: %d\n", ret);
@@ -459,7 +467,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  	}
  
  	if (IS_ENABLED(CONFIG_EDAC_DEBUG)) {
-@@ -2062,6 +2075,8 @@
+@@ -2062,6 +2075,8 @@ static int thunderx_l2c_probe(struct pci_dev *pdev,
  
  	return 0;
  
@@ -468,7 +476,7 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  err_free:
  	edac_device_free_ctl_info(edac_dev);
  
-@@ -2085,6 +2100,8 @@
+@@ -2085,6 +2100,8 @@ static void thunderx_l2c_remove(struct pci_dev *pdev)
  		break;
  	}
  
@@ -478,9 +486,10 @@ diff --git a/drivers/edac/thunderx_edac.c b/drivers/edac/thunderx_edac.c
  
  	edac_device_del_device(&pdev->dev);
 diff --git a/drivers/edac/versalnet_edac.c b/drivers/edac/versalnet_edac.c
+index 729cf66c5..c3d4a8ed0 100644
 --- a/drivers/edac/versalnet_edac.c
 +++ b/drivers/edac/versalnet_edac.c
-@@ -271,7 +271,8 @@
+@@ -271,7 +271,8 @@ static unsigned long convert_to_physical(struct mc_priv *priv,
  					 union ecc_error_info pinf,
  					 int controller, int *error_data)
  {
@@ -490,7 +499,7 @@ diff --git a/drivers/edac/versalnet_edac.c b/drivers/edac/versalnet_edac.c
  	u64 high_mem_base, high_mem_offset, low_mem_offset, ilcmem_base;
  	unsigned long err_addr = 0, addr;
  	union row_col_mapping cols;
-@@ -318,6 +319,7 @@
+@@ -318,6 +319,7 @@ static unsigned long convert_to_physical(struct mc_priv *priv,
  	err_addr |= (row & BIT(0)) << rows.row3;
  	row >>= MC5_EACHBIT;
  	err_addr |= (row & BIT(0)) << rows.row4;
@@ -498,7 +507,7 @@ diff --git a/drivers/edac/versalnet_edac.c b/drivers/edac/versalnet_edac.c
  
  	reg = error_data[ADEC9];
  	rows.i = reg;
-@@ -330,31 +332,31 @@
+@@ -330,31 +332,31 @@ static unsigned long convert_to_physical(struct mc_priv *priv,
  	row >>= MC5_EACHBIT;
  
  	col_bit_0 = FIELD_GET(MASK_24, error_data[ADEC9]);
@@ -541,7 +550,7 @@ diff --git a/drivers/edac/versalnet_edac.c b/drivers/edac/versalnet_edac.c
  	pinf.col >>= 1;
  
  	reg = error_data[ADEC12];
-@@ -363,11 +365,11 @@
+@@ -363,11 +365,11 @@ static unsigned long convert_to_physical(struct mc_priv *priv,
  	err_addr |= (pinf.bank & BIT(0)) << FIELD_GET(MC5_BANK1_MASK, reg);
  	pinf.bank >>= MC5_EACHBIT;
  
@@ -556,7 +565,7 @@ diff --git a/drivers/edac/versalnet_edac.c b/drivers/edac/versalnet_edac.c
  	pinf.group >>= MC5_EACHBIT;
  
  	reg = error_data[ADEC4];
-@@ -386,14 +388,14 @@
+@@ -386,14 +388,14 @@ static unsigned long convert_to_physical(struct mc_priv *priv,
  	err_addr |= (pinf.lrank & BIT(0)) << FIELD_GET(MASK_24, reg);
  	pinf.lrank >>= MC5_EACHBIT;
  
@@ -573,7 +582,7 @@ diff --git a/drivers/edac/versalnet_edac.c b/drivers/edac/versalnet_edac.c
  	if (ilc_himem_en)
  		ilc_base_ctrl_add = ilcmem_base - high_mem_offset;
  	else
-@@ -529,7 +531,7 @@
+@@ -529,7 +531,7 @@ static void mcdi_request(struct cdx_mcdi *cdx,
  
  	ret = rpmsg_send(cdx->ept, send_buf, hdr_len + sdu_len);
  	if (ret)
@@ -582,7 +591,7 @@ diff --git a/drivers/edac/versalnet_edac.c b/drivers/edac/versalnet_edac.c
  
  	kfree(send_buf);
  }
-@@ -597,16 +599,27 @@
+@@ -597,16 +599,27 @@ static int rpmsg_cb(struct rpmsg_device *rpdev, void *data,
  	const char *err_str;
  	u32 *adec_data;
  
@@ -610,7 +619,7 @@ diff --git a/drivers/edac/versalnet_edac.c b/drivers/edac/versalnet_edac.c
  	/*
  	 * The data can come in two stretches. Construct the regs from two
  	 * messages. The offset indicates the offset from which the data is to
-@@ -768,6 +781,9 @@
+@@ -768,6 +781,9 @@ static void remove_one_mc(struct mc_priv *priv, int i)
  	struct device *dev;
  
  	mci = priv->mci[i];
@@ -620,7 +629,7 @@ diff --git a/drivers/edac/versalnet_edac.c b/drivers/edac/versalnet_edac.c
  	dev = mci->pdev;
  
  	edac_mc_del_mc(dev);
-@@ -785,7 +801,7 @@
+@@ -785,7 +801,7 @@ static int init_one_mc(struct mc_priv *priv, struct platform_device *pdev, int i
  	int rc;
  
  	config = priv->adec[CONF + i * ADEC_NUM];
@@ -630,9 +639,10 @@ diff --git a/drivers/edac/versalnet_edac.c b/drivers/edac/versalnet_edac.c
  	dwidth = FIELD_GET(MC5_BUS_WIDTH_MASK, config);
  
 diff --git a/drivers/firmware/efi/cper.c b/drivers/firmware/efi/cper.c
+index 13b3e72c3..c5b6c5650 100644
 --- a/drivers/firmware/efi/cper.c
 +++ b/drivers/firmware/efi/cper.c
-@@ -353,24 +353,21 @@
+@@ -353,24 +353,21 @@ int cper_mem_err_location(struct cper_mem_err_compact *mem, char *msg)
  }
  EXPORT_SYMBOL_GPL(cper_mem_err_location);
  
@@ -664,7 +674,7 @@ diff --git a/drivers/firmware/efi/cper.c b/drivers/firmware/efi/cper.c
  }
  EXPORT_SYMBOL_GPL(cper_dimm_err_location);
  
-@@ -422,7 +419,7 @@
+@@ -422,7 +419,7 @@ const char *cper_mem_err_unpack(struct trace_seq *p,
  
  	if (cper_mem_err_location(cmem, rcd_decode_str))
  		trace_seq_printf(p, "%s", rcd_decode_str);
@@ -673,7 +683,7 @@ diff --git a/drivers/firmware/efi/cper.c b/drivers/firmware/efi/cper.c
  		trace_seq_printf(p, "%s", rcd_decode_str);
  	trace_seq_putc(p, '\0');
  
-@@ -459,7 +456,7 @@
+@@ -459,7 +456,7 @@ static void cper_print_mem(const char *pfx, const struct cper_sec_mem_err *mem,
  		printk("%s""error_type: %d, %s\n", pfx, etype,
  		       cper_mem_err_type_str(etype));
  	}
@@ -683,9 +693,10 @@ diff --git a/drivers/firmware/efi/cper.c b/drivers/firmware/efi/cper.c
  }
  
 diff --git a/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c b/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c
+index 6a6fe89cc..6239b135c 100644
 --- a/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c
 +++ b/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c
-@@ -88,6 +88,7 @@
+@@ -88,6 +88,7 @@ struct ma35_nand_chip {
  	struct nand_chip chip;
  	bool registered;
  
@@ -693,7 +704,7 @@ diff --git a/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c b/drivers/mtd
  	u32 eccstatus;
  	u8 nsels;
  	u8 sels[] __counted_by(nsels);
-@@ -102,7 +103,6 @@
+@@ -102,7 +103,6 @@ struct ma35_nand_info {
  	struct completion complete;
  	struct list_head chips;
  
@@ -701,7 +712,7 @@ diff --git a/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c b/drivers/mtd
  	unsigned long assigned_cs;
  };
  
-@@ -239,8 +239,8 @@
+@@ -239,8 +239,8 @@ static int ma35_nand_hwecc_init(struct nand_chip *chip, struct ma35_nand_info *n
  	struct device *dev = mtd->dev.parent;
  	u32 reg;
  
@@ -712,7 +723,7 @@ diff --git a/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c b/drivers/mtd
  		return -ENOMEM;
  
  	/* Redundant area size */
-@@ -528,6 +528,7 @@
+@@ -528,6 +528,7 @@ static int ma35_nand_do_read(struct nand_chip *chip, u8 *addr, u32 len)
  static int ma35_nand_format_subpage(struct nand_chip *chip, u32 offset,
  				    u32 len, const u8 *buf)
  {
@@ -720,7 +731,7 @@ diff --git a/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c b/drivers/mtd
  	struct ma35_nand_info *nand = nand_get_controller_data(chip);
  	struct mtd_info *mtd = nand_to_mtd(chip);
  	u32 page_off = round_down(offset, chip->ecc.size);
-@@ -537,9 +538,9 @@
+@@ -537,9 +538,9 @@ static int ma35_nand_format_subpage(struct nand_chip *chip, u32 offset,
  	int i;
  
  	reg = readl(nand->regs + MA35_NFI_REG_NANDRACTL) | 0xffff0000;
@@ -732,7 +743,7 @@ diff --git a/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c b/drivers/mtd
  		       buf + i * chip->ecc.size, chip->ecc.size);
  		reg &= ~(1 << (i + 16));
  	}
-@@ -552,6 +553,7 @@
+@@ -552,6 +553,7 @@ static int ma35_nand_write_subpage_hwecc(struct nand_chip *chip, u32 offset,
  					 u32 data_len, const u8 *buf,
  					 int oob_required, int page)
  {
@@ -740,7 +751,7 @@ diff --git a/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c b/drivers/mtd
  	struct ma35_nand_info *nand = nand_get_controller_data(chip);
  	struct mtd_info *mtd = nand_to_mtd(chip);
  	u32 reg, oobpoi, index;
-@@ -569,7 +571,7 @@
+@@ -569,7 +571,7 @@ static int ma35_nand_write_subpage_hwecc(struct nand_chip *chip, u32 offset,
  
  	ma35_nand_format_subpage(chip, offset, data_len, buf);
  	nand_prog_page_begin_op(chip, page, 0, NULL, 0);
@@ -749,242 +760,11 @@ diff --git a/drivers/mtd/nand/raw/nuvoton-ma35d1-nand-controller.c b/drivers/mtd
  	nand_prog_page_end_op(chip);
  
  	oobpoi = mtd->oobsize - chip->ecc.total;
-diff --git a/drivers/platform/x86/amd/pmc/mp2_stb.c b/drivers/platform/x86/amd/pmc/mp2_stb.c
---- a/drivers/platform/x86/amd/pmc/mp2_stb.c
-+++ b/drivers/platform/x86/amd/pmc/mp2_stb.c
-@@ -213,11 +213,11 @@
- 		if (mp2->mmio)
- 			pci_clear_master(pdev);
- 
--		pci_dev_put(pdev);
--
- 		if (mp2->devres_gid)
- 			devres_release_group(&pdev->dev, mp2->devres_gid);
- 
-+		pci_dev_put(pdev);
-+
- 		dev->mp2 = NULL;
- 	}
- }
-diff --git a/drivers/platform/x86/amd/pmc/pmc.c b/drivers/platform/x86/amd/pmc/pmc.c
---- a/drivers/platform/x86/amd/pmc/pmc.c
-+++ b/drivers/platform/x86/amd/pmc/pmc.c
-@@ -275,9 +275,16 @@
- 	if (!dev->smu_virt_addr) {
- 		u32 phys_addr_low, phys_addr_hi;
- 		u64 smu_phys_addr;
-+		int rc;
- 
--		amd_pmc_send_cmd(dev, 0, &phys_addr_low, SMU_MSG_LOG_GETDRAM_ADDR_LO, true);
--		amd_pmc_send_cmd(dev, 0, &phys_addr_hi, SMU_MSG_LOG_GETDRAM_ADDR_HI, true);
-+		rc = amd_pmc_send_cmd(dev, 0, &phys_addr_low, SMU_MSG_LOG_GETDRAM_ADDR_LO, true);
-+		if (rc)
-+			return rc;
-+
-+		rc = amd_pmc_send_cmd(dev, 0, &phys_addr_hi, SMU_MSG_LOG_GETDRAM_ADDR_HI, true);
-+		if (rc)
-+			return rc;
-+
- 		smu_phys_addr = ((u64)phys_addr_hi << 32 | phys_addr_low);
- 
- 		dev->smu_virt_addr = devm_ioremap(dev->dev, smu_phys_addr,
-diff --git a/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c b/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c
---- a/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c
-+++ b/drivers/platform/x86/hp/hp-bioscfg/bioscfg.c
-@@ -38,15 +38,17 @@
- 
- int hp_get_integer_from_buffer(u8 **buffer, u32 *buffer_size, u32 *integer)
- {
--	int *ptr = PTR_ALIGN((int *)*buffer, sizeof(int));
-+	u8 *aligned = PTR_ALIGN(*buffer, sizeof(int));
-+	size_t pad = aligned - *buffer;
-+	int *ptr = (int *)aligned;
- 
- 	/* Ensure there is enough space remaining to read the integer */
--	if (*buffer_size < sizeof(int))
-+	if (*buffer_size < pad + sizeof(int))
- 		return -EINVAL;
- 
- 	*integer = *(ptr++);
- 	*buffer = (u8 *)ptr;
--	*buffer_size -= sizeof(int);
-+	*buffer_size -= pad + sizeof(int);
- 
- 	return 0;
- }
-diff --git a/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h b/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h
---- a/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h
-+++ b/drivers/platform/x86/hp/hp-bioscfg/bioscfg.h
-@@ -335,6 +335,8 @@
- 			i = get_##type##_instance_id(kobj);		\
- 			if (i >= 0)					\
- 				ret = validate_##type##_input(i, attr_value); \
-+			else						\
-+				ret = i;				\
- 		}							\
- 		if (!ret)						\
- 			ret = hp_set_attribute(kobj->name, attr_value);	\
-diff --git a/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c b/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c
---- a/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c
-+++ b/drivers/platform/x86/hp/hp-bioscfg/passwdobj-attributes.c
-@@ -103,6 +103,8 @@
- 
- 		if (id >= 0)
- 			ret = validate_password_input(id, buf_cp, is_current);
-+		else
-+			ret = id;
- 	}
- 
- 	if (!ret) {
-diff --git a/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c b/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c
---- a/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c
-+++ b/drivers/platform/x86/hp/hp-bioscfg/spmobj-attributes.c
-@@ -366,9 +366,9 @@
- 
- int hp_populate_secure_platform_data(struct kobject *attr_name_kobj)
- {
--	/* Populate data for Secure Platform Management */
--	bioscfg_drv.spm_data.attr_name_kobj = attr_name_kobj;
-+	int ret;
- 
-+	/* Populate data for Secure Platform Management */
- 	strscpy(bioscfg_drv.spm_data.attribute_name, SPM_STR);
- 
- 	bioscfg_drv.spm_data.is_enabled = 0;
-@@ -380,5 +380,10 @@
- 	bioscfg_drv.spm_data.signing_key = NULL;
- 	bioscfg_drv.spm_data.auth_token = NULL;
- 
--	return sysfs_create_group(attr_name_kobj, &secure_platform_attr_group);
-+	ret = sysfs_create_group(attr_name_kobj, &secure_platform_attr_group);
-+	if (ret)
-+		return ret;
-+
-+	bioscfg_drv.spm_data.attr_name_kobj = attr_name_kobj;
-+	return 0;
- }
-diff --git a/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c b/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c
---- a/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c
-+++ b/drivers/platform/x86/hp/hp-bioscfg/surestart-attributes.c
-@@ -67,7 +67,7 @@
- 	 * The show() api will not work if the audit logs ever go
- 	 * beyond 4KB
- 	 */
--	if (count * LOG_ENTRY_SIZE > PAGE_SIZE)
-+	if (count > PAGE_SIZE / LOG_ENTRY_SIZE)
- 		return -EIO;
- 
- 	/*
-@@ -119,12 +119,21 @@
- 
- void hp_exit_sure_start_attributes(void)
- {
--	sysfs_remove_group(bioscfg_drv.sure_start_attr_kobj,
--			   &sure_start_attr_group);
-+	if (bioscfg_drv.sure_start_attr_kobj) {
-+		sysfs_remove_group(bioscfg_drv.sure_start_attr_kobj,
-+				   &sure_start_attr_group);
-+		bioscfg_drv.sure_start_attr_kobj = NULL;
-+	}
- }
- 
- int hp_populate_sure_start_data(struct kobject *attr_name_kobj)
- {
-+	int ret;
-+
-+	ret = sysfs_create_group(attr_name_kobj, &sure_start_attr_group);
-+	if (ret)
-+		return ret;
-+
- 	bioscfg_drv.sure_start_attr_kobj = attr_name_kobj;
--	return sysfs_create_group(attr_name_kobj, &sure_start_attr_group);
-+	return 0;
- }
-diff --git a/drivers/platform/x86/lenovo/yogabook.c b/drivers/platform/x86/lenovo/yogabook.c
---- a/drivers/platform/x86/lenovo/yogabook.c
-+++ b/drivers/platform/x86/lenovo/yogabook.c
-@@ -496,24 +496,22 @@
- 	}
- 	data->pen_touch_irq = r;
- 
-+	data->set_kbd_backlight = yogabook_pdev_set_kbd_backlight;
-+
-+	r = yogabook_probe(dev, data, "yogabook::kbd_backlight");
-+	if (r)
-+		goto error_put_devs;
-+
- 	r = request_irq(data->pen_touch_irq, yogabook_pen_touch_irq, IRQF_TRIGGER_FALLING,
- 			"pen_touch_event", data);
- 	if (r) {
- 		dev_err_probe(dev, r, "Requesting pen_touch_event IRQ\n");
-+		yogabook_remove(data);
- 		goto error_put_devs;
- 	}
- 
--	data->set_kbd_backlight = yogabook_pdev_set_kbd_backlight;
--
--	r = yogabook_probe(dev, data, "yogabook::kbd_backlight");
--	if (r)
--		goto error_free_irq;
--
- 	return 0;
- 
--error_free_irq:
--	free_irq(data->pen_touch_irq, data);
--	cancel_work_sync(&data->work);
- error_put_devs:
- 	put_device(data->dig_dev);
- 	put_device(data->kbd_dev);
-@@ -524,9 +522,8 @@
- {
- 	struct yogabook_data *data = platform_get_drvdata(pdev);
- 
--	yogabook_remove(data);
- 	free_irq(data->pen_touch_irq, data);
--	cancel_work_sync(&data->work);
-+	yogabook_remove(data);
- 	put_device(data->dig_dev);
- 	put_device(data->kbd_dev);
- }
-diff --git a/drivers/platform/x86/x86-android-tablets/core.c b/drivers/platform/x86/x86-android-tablets/core.c
---- a/drivers/platform/x86/x86-android-tablets/core.c
-+++ b/drivers/platform/x86/x86-android-tablets/core.c
-@@ -224,11 +224,15 @@
- 	}
- 
- 	i2c_clients[idx] = i2c_new_client_device(adap, &board_info);
--	put_device(&adap->dev);
--	if (IS_ERR(i2c_clients[idx]))
--		return dev_err_probe(&adap->dev, PTR_ERR(i2c_clients[idx]),
--				      "creating I2C-client %d\n", idx);
-+	if (IS_ERR(i2c_clients[idx])) {
-+		int ret = dev_err_probe(&adap->dev, PTR_ERR(i2c_clients[idx]),
-+					"creating I2C-client %d\n", idx);
- 
-+		put_device(&adap->dev);
-+		return ret;
-+	}
-+
-+	put_device(&adap->dev);
- 	return 0;
- }
- 
-diff --git a/drivers/platform/x86/x86-android-tablets/lenovo.c b/drivers/platform/x86/x86-android-tablets/lenovo.c
---- a/drivers/platform/x86/x86-android-tablets/lenovo.c
-+++ b/drivers/platform/x86/x86-android-tablets/lenovo.c
-@@ -540,7 +540,7 @@
- 	return 0;
- 
- err_put_pinctrl:
--	pinctrl_put(lenovo_yoga_tab2_830_1050_codec_pinctrl);
-+	pinctrl_put(pinctrl);
- err_unregister_mappings:
- 	pinctrl_unregister_mappings(&lenovo_yoga_tab2_830_1050_codec_pinctrl_map);
- err_put_device:
 diff --git a/drivers/tty/serial/fsl_lpuart.c b/drivers/tty/serial/fsl_lpuart.c
+index 29c0a9886..cab2e9b60 100644
 --- a/drivers/tty/serial/fsl_lpuart.c
 +++ b/drivers/tty/serial/fsl_lpuart.c
-@@ -3001,6 +3001,7 @@
+@@ -3016,6 +3016,7 @@ static int lpuart_probe(struct platform_device *pdev)
  failed_attach_port:
  failed_get_rs485:
  failed_reset:
@@ -992,18 +772,11 @@ diff --git a/drivers/tty/serial/fsl_lpuart.c b/drivers/tty/serial/fsl_lpuart.c
  	pm_runtime_disable(&pdev->dev);
  	pm_runtime_set_suspended(&pdev->dev);
  	lpuart_disable_clks(sport);
-@@ -3012,6 +3013,7 @@
- 	struct lpuart_port *sport = platform_get_drvdata(pdev);
- 
- 	uart_remove_one_port(&lpuart_reg, &sport->port);
-+	lpuart_ports[sport->port.line] = NULL;
- 
- 	lpuart_disable_clks(sport);
- 
 diff --git a/include/linux/cper.h b/include/linux/cper.h
+index 440b35e45..7682c4792 100644
 --- a/include/linux/cper.h
 +++ b/include/linux/cper.h
-@@ -600,7 +600,8 @@
+@@ -600,7 +600,8 @@ void cper_print_proc_arm(const char *pfx,
  void cper_print_proc_ia(const char *pfx,
  			const struct cper_sec_proc_ia *proc);
  int cper_mem_err_location(struct cper_mem_err_compact *mem, char *msg);
@@ -1014,9 +787,10 @@ diff --git a/include/linux/cper.h b/include/linux/cper.h
  struct acpi_hest_generic_status;
  void cper_estatus_print(const char *pfx,
 diff --git a/net/bluetooth/6lowpan.c b/net/bluetooth/6lowpan.c
+index ed6dd85e1..799e7098d 100644
 --- a/net/bluetooth/6lowpan.c
 +++ b/net/bluetooth/6lowpan.c
-@@ -700,10 +700,12 @@
+@@ -700,10 +700,12 @@ static int add_peer_chan(struct l2cap_chan *chan,
  	return 0;
  }
  
@@ -1029,7 +803,7 @@ diff --git a/net/bluetooth/6lowpan.c b/net/bluetooth/6lowpan.c
  	struct net_device *netdev;
  	bdaddr_t addr;
  	int err;
-@@ -737,10 +739,17 @@
+@@ -737,10 +739,17 @@ static int setup_netdev(struct l2cap_chan *chan, struct lowpan_btle_dev **dev)
  		goto out;
  	}
  
@@ -1049,7 +823,7 @@ diff --git a/net/bluetooth/6lowpan.c b/net/bluetooth/6lowpan.c
  	spin_unlock(&devices_lock);
  
  	BT_DBG("ifindex %d peer bdaddr %pMR type %d my addr %pMR type %d",
-@@ -871,6 +880,7 @@
+@@ -871,6 +880,7 @@ static void chan_close_cb(struct l2cap_chan *chan)
  		entry->closing = true;
  		list_del_rcu(&entry->list);
  		spin_unlock(&devices_lock);

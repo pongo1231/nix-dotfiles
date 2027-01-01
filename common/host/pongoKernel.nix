@@ -77,8 +77,8 @@ in
                       modDirVersion = "7.4.0";
                       src = pkgs.fetchgit {
                         url = "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git";
-                        rev = "64d0b2eb8742862beb59c400a33fafcf924f1165";
-                        hash = "sha256-ihQbekrOAqtr1ChBZ7q5SHp/hmGrNdoPyZpmMSa7n1c=";
+                        rev = "f69035c81d74357401522b7e4275fa6d7f482a85";
+                        hash = "sha256-0V5gBrwQBFv9OM/wkuyVRoCcGUbi7Avo9wQJMV0pKWc=";
                       };
                     };
                 };
@@ -109,16 +109,20 @@ in
           '';
         }
         {
-          name = "linux-next 7.5 integration (2026-12-18)";
-          patch = patch /linux/20261218_linux-next_7_5_integration.patch;
+          name = "linux-next 7.5 integration (2026-12-29)";
+          patch = patch /linux/20261229_linux-next_7_5_integration.patch;
         }
         {
           name = "keep 7.4 final kernel version";
-          patch = patch /linux/20261221_keep_7_4_final_version.patch;
+          patch = patch /linux/20261229_keep_7_4_final_version.patch;
         }
         {
           name = "nouveau detach fix";
           patch = patch /linux/nouveau-detach-fix.patch;
+        }
+        {
+          name = "drm/nouveau: avoid waking on Vulkan userspace probes";
+          patch = patch /linux/20261215_dave_airlie_nouveau_no_wake.patch;
         }
         {
           name = "sched: topology-aware cache scheduling (v3)";
@@ -126,10 +130,6 @@ in
           extraConfig = ''
             SCHED_CACHE y
           '';
-        }
-        {
-          name = "drm/sched fair policy fixups";
-          patch = patch /linux/20260814_tvrtko_ursulin_drm_sched_fair_policy_fixups.patch;
         }
         {
           name = "iommu/amd: clear PerfOpt before disabling IOMMU";
@@ -141,7 +141,7 @@ in
         }
         {
           name = "lib/lz4: stop forking upstream LZ4, vendor it";
-          patch = patch /linux/v4_20260925_michal_wilczynski_lib_lz4_stop_forking_upstream_lz4_vendor_it.patch;
+          patch = patch /linux/v4_20261210_michal_wilczynski_lib_lz4_stop_forking_upstream_lz4_vendor_it.patch;
         }
         {
           name = "sched: improving latency of short slice tasks (v4)";
@@ -170,8 +170,8 @@ in
           patch = patch /linux/v2_20261104_kiryl_shutsemau_mm_read_page_cache_without_folio_references.patch;
         }
         {
-          name = "batch lookups in follow_page_mask() (v5)";
-          patch = patch /linux/v5_20261102_riel_batch_lookups_in_follow_page_mask.patch;
+          name = "batch lookups in follow_page_mask() (v6)";
+          patch = patch /linux/v6_20261123_riel_batch_lookups_in_follow_page_mask.patch;
         }
         {
           name = "mm: zswap: batch entry freeing";
@@ -224,10 +224,6 @@ in
             DRM_MSM n
             DRM_POWERVR n
           '';
-        }
-        {
-          name = "scsi: include scsi_proto.h in scsi_dbg.h";
-          patch = patch /linux/20261221_scsi_dbg_include_proto.patch;
         }
       ];
 

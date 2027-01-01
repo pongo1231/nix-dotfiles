@@ -1,0 +1,1024 @@
+diff --git a/drivers/gpu/drm/nouveau/include/nvkm/engine/fifo.h b/drivers/gpu/drm/nouveau/include/nvkm/engine/fifo.h
+index 96c16cfccf16..5107803367db 100644
+--- a/drivers/gpu/drm/nouveau/include/nvkm/engine/fifo.h
++++ b/drivers/gpu/drm/nouveau/include/nvkm/engine/fifo.h
+@@ -93,6 +93,10 @@ void nvkm_fifo_pause(struct nvkm_fifo *, unsigned long *);
+ void nvkm_fifo_start(struct nvkm_fifo *, unsigned long *);
+ bool nvkm_fifo_ctxsw_in_progress(struct nvkm_engine *);
+ 
++struct nvif_sclass;
++
++int nvkm_fifo_engine_sclass_get(struct nvkm_device *, struct nvif_sclass **);
++
+ int nv04_fifo_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_fifo **);
+ int nv10_fifo_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_fifo **);
+ int nv17_fifo_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_fifo **);
+diff --git a/drivers/gpu/drm/nouveau/nvkm/engine/fifo/base.c b/drivers/gpu/drm/nouveau/nvkm/engine/fifo/base.c
+index 9dd924694306..63e2913117ae 100644
+--- a/drivers/gpu/drm/nouveau/nvkm/engine/fifo/base.c
++++ b/drivers/gpu/drm/nouveau/nvkm/engine/fifo/base.c
+@@ -27,12 +27,15 @@
+ #include "runl.h"
+ #include "runq.h"
+ 
++#include <core/device.h>
+ #include <core/gpuobj.h>
++#include <core/oclass.h>
+ #include <subdev/bar.h>
+ #include <subdev/mc.h>
+ #include <subdev/mmu.h>
+ 
+ #include <nvif/cl0080.h>
++#include <nvif/object.h>
+ #include <nvif/unpack.h>
+ 
+ bool
+@@ -393,3 +396,86 @@ nvkm_fifo_new_(const struct nvkm_fifo_func *func, struct nvkm_device *device,
+ 
+ 	return nvkm_engine_ctor(&nvkm_fifo, device, type, inst, true, &fifo->engine);
+ }
++
++static int
++nvkm_fifo_engine_sclass_add(struct nvif_sclass **psclass, int *pcount,
++			    const struct nvkm_sclass *sclass)
++{
++	struct nvif_sclass *ret;
++
++	ret = krealloc(*psclass, sizeof(**psclass) * (*pcount + 1), GFP_KERNEL);
++	if (!ret)
++		return -ENOMEM;
++
++	ret[*pcount].oclass = sclass->oclass;
++	ret[*pcount].minver = sclass->minver;
++	ret[*pcount].maxver = sclass->maxver;
++
++	*psclass = ret;
++	(*pcount)++;
++	return 0;
++}
++
++/* Enumerate the object classes that can be instantiated on a channel,
++ * across every runlist, without requiring a channel to exist.
++ *
++ * Everything walked here is static data (engine class tables are built
++ * during engine construction, including on RM from static info), so it
++ * is safe to call with the device runtime-suspended.
++ *
++ * The returned kmalloc()ed array (owned by the caller) may contain
++ * duplicates, eg. one entry per CE instance for the copy class.
++ */
++int
++nvkm_fifo_engine_sclass_get(struct nvkm_device *device, struct nvif_sclass **psclass)
++{
++	struct nvkm_engine *engine = nvkm_device_engine(device, NVKM_ENGINE_FIFO, 0);
++	struct nvif_sclass *sclass = NULL;
++	struct nvkm_fifo *fifo;
++	struct nvkm_runl *runl;
++	struct nvkm_engn *engn;
++	int ret = 0, count = 0;
++
++	*psclass = NULL;
++	if (!engine)
++		return 0;
++	fifo = nvkm_fifo(engine);
++
++	list_for_each_entry(runl, &fifo->runls, head) {
++		nvkm_runl_foreach_engn(engn, runl) {
++			const struct nvkm_engine_func *func = engn->engine->func;
++
++			if (func->fifo.sclass) {
++				struct nvkm_oclass oclass;
++
++				for (int index = 0; ; index++) {
++					memset(&oclass, 0x00, sizeof(oclass));
++					oclass.engine = engn->engine;
++
++					func->fifo.sclass(&oclass, index);
++					if (!oclass.base.oclass)
++						break;
++
++					ret = nvkm_fifo_engine_sclass_add(&sclass, &count, &oclass.base);
++					if (ret)
++						break;
++				}
++			} else {
++				for (int index = 0; func->sclass[index].oclass; index++) {
++					ret = nvkm_fifo_engine_sclass_add(&sclass, &count,
++									  &func->sclass[index]);
++					if (ret)
++						break;
++				}
++			}
++
++			if (ret) {
++				kfree(sclass);
++				return ret;
++			}
++		}
++	}
++
++	*psclass = sclass;
++	return count;
++}
+
+-- 
+2.56.1
+diff --git a/drivers/gpu/drm/nouveau/include/nvif/ioctl.h b/drivers/gpu/drm/nouveau/include/nvif/ioctl.h
+index 00015412cb3e..cb8191661d6c 100644
+--- a/drivers/gpu/drm/nouveau/include/nvif/ioctl.h
++++ b/drivers/gpu/drm/nouveau/include/nvif/ioctl.h
+@@ -40,6 +40,9 @@ struct nvif_ioctl_sclass_v0 {
+ 	} oclass[];
+ };
+ 
++/* nvif_ioctl_v0::token value for NVIF_IOCTL_V0_SCLASS */
++#define NVIF_IOCTL_V0_SCLASS_TOKEN_DEVICE         (~0ULL)         /* device-wide object classes, plus all runlist engine classes */
++
+ struct nvif_ioctl_new_v0 {
+ 	/* nvif_ioctl ... */
+ 	__u8  version;
+diff --git a/drivers/gpu/drm/nouveau/nouveau_abi16.c b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+index edf867c1fdcb..e56ffcf9878a 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_abi16.c
++++ b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+@@ -29,6 +29,8 @@
+ #include <nvif/cl0002.h>
+ #include <nvif/unpack.h>
+ 
++#include <engine/fifo.h>
++
+ #include "nouveau_drv.h"
+ #include "nouveau_dma.h"
+ #include "nouveau_exec.h"
+@@ -843,9 +845,10 @@ static int
+ nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc)
+ {
+ 	struct nvif_ioctl_sclass_v0 *args;
+-	struct nouveau_abi16_chan *chan;
+-	struct nvif_sclass *sclass;
+-	int ret;
++	struct nouveau_abi16_chan *chan = NULL;
++	struct nouveau_drm *drm = abi16->cli->drm;
++	struct nvif_sclass *sclass, *esclass = NULL;
++	int ret, eret = 0;
+ 
+ 	if (!ioctl->route || argc < sizeof(*args))
+ 		return -EINVAL;
+@@ -855,22 +858,46 @@ nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *io
+ 	if (argc != args->count * sizeof(args->oclass[0]))
+ 		return -EINVAL;
+ 
+-	chan = nouveau_abi16_chan(abi16, ioctl->token);
+-	if (!chan)
+-		return -EINVAL;
++	if (ioctl->token != NVIF_IOCTL_V0_SCLASS_TOKEN_DEVICE) {
++		chan = nouveau_abi16_chan(abi16, ioctl->token);
++		if (!chan)
++			return -EINVAL;
+ 
+-	ret = nvif_object_sclass_get(&chan->chan->user, &sclass);
+-	if (ret < 0)
+-		return ret;
++		ret = nvif_object_sclass_get(&chan->chan->user, &sclass);
++		if (ret < 0)
++			return ret;
++	} else {
++		ret = nvif_object_sclass_get(&drm->client.device.object, &sclass);
++		if (ret < 0)
++			return ret;
++
++		/* The engine classes are served from static kernel data
++		 * (also on RM), so this is safe while suspended and with
++		 * an uninitialised client.
++		 */
++		eret = nvkm_fifo_engine_sclass_get(nvxx_device(drm), &esclass);
++		if (eret < 0) {
++			nvif_object_sclass_put(&sclass);
++			return eret;
++		}
++	}
++
++	for (int i = 0; i < min_t(int, args->count, ret + eret); i++) {
++		const struct nvif_sclass *sc;
++
++		if (i < ret)
++			sc = &sclass[i];
++		else
++			sc = &esclass[i - ret];
+ 
+-	for (int i = 0; i < min_t(u8, args->count, ret); i++) {
+-		args->oclass[i].oclass = sclass[i].oclass;
+-		args->oclass[i].minver = sclass[i].minver;
+-		args->oclass[i].maxver = sclass[i].maxver;
++		args->oclass[i].oclass = sc->oclass;
++		args->oclass[i].minver = sc->minver;
++		args->oclass[i].maxver = sc->maxver;
+ 	}
+-	args->count = ret;
++	args->count = ret + eret;
+ 
+ 	nvif_object_sclass_put(&sclass);
++	kfree(esclass);
+ 	return 0;
+ }
+ 
+
+-- 
+2.56.1
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drm.c b/drivers/gpu/drm/nouveau/nouveau_drm.c
+index 30311688618c..8580964c95cf 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -632,6 +632,8 @@ nouveau_drm_device_fini(struct nouveau_drm *drm)
+ 	mutex_destroy(&drm->clients_lock);
+ }
+ 
++static struct lock_class_key drm_client_mutex_class;
++
+ static int
+ nouveau_drm_device_init(struct nouveau_drm *drm)
+ {
+@@ -646,6 +648,15 @@ nouveau_drm_device_init(struct nouveau_drm *drm)
+ 	ret = nouveau_cli_init(drm, "DRM", &drm->client);
+ 	if (ret)
+ 		goto fail_wq;
++	/*
++	 * The mutex of the built-in "DRM" client serialises pushes on the
++	 * shared accel channel and is acquired from arbitrary contexts,
++	 * e.g. from TTM moves while holding a GEM object's reservation.
++	 * Give it a lockdep class of its own so it isn't conflated with
++	 * the per-file client mutexes initialised by the same call site,
++	 * which are only ever held as the outermost lock of an ioctl.
++	 */
++	lockdep_set_class(&drm->client.mutex, &drm_client_mutex_class);
+ 
+ 	INIT_LIST_HEAD(&drm->clients);
+ 	mutex_init(&drm->clients_lock);
+
+-- 
+2.56.1
+diff --git a/drivers/gpu/drm/nouveau/nouveau_abi16.c b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+index e56ffcf9878a..5a5fd0c8b5e1 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_abi16.c
++++ b/drivers/gpu/drm/nouveau/nouveau_abi16.c
+@@ -41,9 +41,8 @@
+ #include "nouveau_sched.h"
+ 
+ static struct nouveau_abi16 *
+-nouveau_abi16(struct drm_file *file_priv)
++nouveau_abi16_locked(struct nouveau_cli *cli)
+ {
+-	struct nouveau_cli *cli = nouveau_cli(file_priv);
+ 	if (!cli->abi16) {
+ 		struct nouveau_abi16 *abi16;
+ 		cli->abi16 = abi16 = kzalloc_obj(*abi16);
+@@ -61,7 +60,18 @@ nouveau_abi16_get(struct drm_file *file_priv)
+ {
+ 	struct nouveau_cli *cli = nouveau_cli(file_priv);
+ 	mutex_lock(&cli->mutex);
+-	if (nouveau_abi16(file_priv))
++	if (nouveau_abi16_locked(cli))
++		return cli->abi16;
++	mutex_unlock(&cli->mutex);
++	return NULL;
++}
++
++static struct nouveau_abi16 *
++nouveau_abi16_get_lazy(struct drm_file *file_priv)
++{
++	struct nouveau_cli *cli = nouveau_cli_ptr(file_priv);
++	mutex_lock(&cli->mutex);
++	if (nouveau_abi16_locked(cli))
+ 		return cli->abi16;
+ 	mutex_unlock(&cli->mutex);
+ 	return NULL;
+@@ -248,7 +258,6 @@ getparam_dma_ib_max(struct nvif_device *device)
+ int
+ nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
+ {
+-	struct nouveau_cli *cli = nouveau_cli(file_priv);
+ 	struct nouveau_drm *drm = nouveau_drm(dev);
+ 	struct nvif_device *device = &drm->client.device;
+ 	struct nvkm_device *nvkm_device = nvxx_device(drm);
+@@ -256,6 +265,10 @@ nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
+ 	struct drm_nouveau_getparam *getparam = data;
+ 	struct pci_dev *pdev = to_pci_dev(dev->dev);
+ 
++	if (getparam->param == NOUVEAU_GETPARAM_PTIMER_TIME &&
++	    pm_runtime_suspended(dev->dev))
++		return -EDEADLK;
++
+ 	switch (getparam->param) {
+ 	case NOUVEAU_GETPARAM_CHIPSET_ID:
+ 		getparam->value = device->info.chipset;
+@@ -328,7 +341,7 @@ nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
+ 		getparam->value = 1;
+ 		break;
+ 	default:
+-		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
++		NV_PRINTK(dbg, nouveau_cli_ptr(file_priv), "unknown parameter %lld\n", getparam->param);
+ 		return -EINVAL;
+ 	}
+ 
+@@ -368,9 +381,9 @@ int
+ nouveau_abi16_ioctl_channel_alloc(ABI16_IOCTL_ARGS)
+ {
+ 	struct drm_nouveau_channel_alloc *init = data;
+-	struct nouveau_cli *cli = nouveau_cli(file_priv);
+ 	struct nouveau_drm *drm = nouveau_drm(dev);
+ 	struct nouveau_abi16 *abi16 = nouveau_abi16_get(file_priv);
++	struct nouveau_cli *cli = abi16->cli;
+ 	struct nouveau_abi16_chan *chan;
+ 	struct nvif_device *device = &cli->device;
+ 	u64 engine, runm;
+@@ -430,6 +443,10 @@ nouveau_abi16_ioctl_channel_alloc(ABI16_IOCTL_ARGS)
+ 	if (!runm || init->fb_ctxdma_handle == ~0 || init->tt_ctxdma_handle == ~0)
+ 		return nouveau_abi16_put(abi16, -EINVAL);
+ 
++	ret = uvmm_check_and_init(cli);
++	if (ret)
++		return nouveau_abi16_put(abi16, ret);
++
+ 	/* allocate "abi16 channel" data and make up a handle for it */
+ 	chan = kzalloc_obj(*chan);
+ 	if (!chan)
+@@ -751,7 +768,7 @@ nouveau_abi16_ioctl_gpuobj_free(ABI16_IOCTL_ARGS)
+ }
+ 
+ static int
+-nouveau_abi16_ioctl_mthd(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc)
++nouveau_abi16_ioctl_mthd(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc, bool awake)
+ {
+ 	struct nouveau_cli *cli = abi16->cli;
+ 	struct nvif_ioctl_mthd_v0 *args;
+@@ -775,13 +792,16 @@ nouveau_abi16_ioctl_mthd(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioct
+ 	if (info->version != 0x00)
+ 		return -EINVAL;
+ 
+-	info = &cli->device.info;
++	if (!cli->cli_inited)
++		info = &cli->drm->client.device.info;
++	else
++		info = &cli->device.info;
+ 	memcpy(args->data, info, sizeof(*info));
+ 	return 0;
+ }
+ 
+ static int
+-nouveau_abi16_ioctl_del(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc)
++nouveau_abi16_ioctl_del(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc, bool awake)
+ {
+ 	struct nouveau_abi16_obj *obj;
+ 
+@@ -790,8 +810,11 @@ nouveau_abi16_ioctl_del(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl
+ 
+ 	obj = nouveau_abi16_obj_find(abi16, ioctl->object);
+ 	if (obj) {
+-		if (obj->type == ENGOBJ)
++		if (obj->type == ENGOBJ) {
++			if (!awake)
++				return -EDEADLK;
+ 			nvif_object_dtor(&obj->engobj);
++		}
+ 		nouveau_abi16_obj_del(obj);
+ 	}
+ 
+@@ -799,7 +822,7 @@ nouveau_abi16_ioctl_del(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl
+ }
+ 
+ static int
+-nouveau_abi16_ioctl_new(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc)
++nouveau_abi16_ioctl_new(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc, bool awake)
+ {
+ 	struct nvif_ioctl_new_v0 *args;
+ 	struct nouveau_abi16_chan *chan;
+@@ -825,6 +848,9 @@ nouveau_abi16_ioctl_new(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl
+ 		return 0;
+ 	}
+ 
++	if (!awake)
++		return -EDEADLK;
++
+ 	chan = nouveau_abi16_chan(abi16, ioctl->token);
+ 	if (!chan)
+ 		return -EINVAL;
+@@ -842,7 +868,7 @@ nouveau_abi16_ioctl_new(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl
+ }
+ 
+ static int
+-nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc)
++nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *ioctl, u32 argc, bool awake)
+ {
+ 	struct nvif_ioctl_sclass_v0 *args;
+ 	struct nouveau_abi16_chan *chan = NULL;
+@@ -859,6 +885,10 @@ nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *io
+ 		return -EINVAL;
+ 
+ 	if (ioctl->token != NVIF_IOCTL_V0_SCLASS_TOKEN_DEVICE) {
++
++		if (!awake)
++			return -EDEADLK;
++
+ 		chan = nouveau_abi16_chan(abi16, ioctl->token);
+ 		if (!chan)
+ 			return -EINVAL;
+@@ -902,7 +932,7 @@ nouveau_abi16_ioctl_sclass(struct nouveau_abi16 *abi16, struct nvif_ioctl_v0 *io
+ }
+ 
+ int
+-nouveau_abi16_ioctl(struct drm_file *filp, void __user *user, u32 size)
++nouveau_abi16_ioctl(struct drm_file *filp, void __user *user, u32 size, bool awake)
+ {
+ 	struct nvif_ioctl_v0 *ioctl;
+ 	struct nouveau_abi16 *abi16;
+@@ -927,17 +957,20 @@ nouveau_abi16_ioctl(struct drm_file *filp, void __user *user, u32 size)
+ 		goto done_free;
+ 	}
+ 
+-	abi16 = nouveau_abi16_get(filp);
++	if (!awake)
++		abi16 = nouveau_abi16_get_lazy(filp);
++	else
++		abi16 = nouveau_abi16_get(filp);
+ 	if (unlikely(!abi16)) {
+ 		ret = -ENOMEM;
+ 		goto done_free;
+ 	}
+ 
+ 	switch (ioctl->type) {
+-	case NVIF_IOCTL_V0_SCLASS: ret = nouveau_abi16_ioctl_sclass(abi16, ioctl, argc); break;
+-	case NVIF_IOCTL_V0_NEW   : ret = nouveau_abi16_ioctl_new   (abi16, ioctl, argc); break;
+-	case NVIF_IOCTL_V0_DEL   : ret = nouveau_abi16_ioctl_del   (abi16, ioctl, argc); break;
+-	case NVIF_IOCTL_V0_MTHD  : ret = nouveau_abi16_ioctl_mthd  (abi16, ioctl, argc); break;
++	case NVIF_IOCTL_V0_SCLASS: ret = nouveau_abi16_ioctl_sclass(abi16, ioctl, argc, awake); break;
++	case NVIF_IOCTL_V0_NEW   : ret = nouveau_abi16_ioctl_new   (abi16, ioctl, argc, awake); break;
++	case NVIF_IOCTL_V0_DEL   : ret = nouveau_abi16_ioctl_del   (abi16, ioctl, argc, awake); break;
++	case NVIF_IOCTL_V0_MTHD  : ret = nouveau_abi16_ioctl_mthd  (abi16, ioctl, argc, awake); break;
+ 	default:
+ 		ret = -EINVAL;
+ 		break;
+diff --git a/drivers/gpu/drm/nouveau/nouveau_abi16.h b/drivers/gpu/drm/nouveau/nouveau_abi16.h
+index 134b3ab58719..57c320dc96e9 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_abi16.h
++++ b/drivers/gpu/drm/nouveau/nouveau_abi16.h
+@@ -40,7 +40,7 @@ struct nouveau_abi16 *nouveau_abi16_get(struct drm_file *);
+ int  nouveau_abi16_put(struct nouveau_abi16 *, int);
+ void nouveau_abi16_fini(struct nouveau_abi16 *);
+ s32  nouveau_abi16_swclass(struct nouveau_drm *);
+-int nouveau_abi16_ioctl(struct drm_file *, void __user *user, u32 size);
++int nouveau_abi16_ioctl(struct drm_file *, void __user *user, u32 size, bool awake);
+ 
+ #define NOUVEAU_GEM_DOMAIN_VRAM      (1 << 1)
+ #define NOUVEAU_GEM_DOMAIN_GART      (1 << 2)
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drm.c b/drivers/gpu/drm/nouveau/nouveau_drm.c
+index 8580964c95cf..cb752b9db76e 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_drm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_drm.c
+@@ -207,7 +207,7 @@ nouveau_cli_work_queue(struct nouveau_cli *cli, struct dma_fence *fence,
+ static void
+ nouveau_cli_fini(struct nouveau_cli *cli)
+ {
+-	struct nouveau_uvmm *uvmm = nouveau_cli_uvmm_locked(cli);
++	struct nouveau_uvmm *uvmm = nouveau_cli_uvmm(cli);
+ 
+ 	/* All our channels are dead now, which means all the fences they
+ 	 * own are signalled, and all callback functions have been called.
+@@ -231,10 +231,24 @@ nouveau_cli_fini(struct nouveau_cli *cli)
+ 	mutex_unlock(&cli->drm->client_mutex);
+ }
+ 
+-static int
+-nouveau_cli_init(struct nouveau_drm *drm, const char *sname,
+-		 struct nouveau_cli *cli)
++static void
++nouveau_cli_lazy_only(struct nouveau_drm *drm,
++		      const char *sname,
++		      struct nouveau_cli *cli)
+ {
++	snprintf(cli->name, sizeof(cli->name), "%s", sname);
++	cli->drm = drm;
++	mutex_init(&cli->mutex);
++
++	INIT_WORK(&cli->work, nouveau_cli_work);
++	INIT_LIST_HEAD(&cli->worker);
++	mutex_init(&cli->lock);
++}
++
++int
++nouveau_cli_init_locked(struct nouveau_cli *cli)
++{
++	struct nouveau_drm *drm = cli->drm;
+ 	static const struct nvif_mclass
+ 	mems[] = {
+ 		{ NVIF_CLASS_MEM_GF100, -1 },
+@@ -252,15 +266,6 @@ nouveau_cli_init(struct nouveau_drm *drm, const char *sname,
+ 		{}
+ 	};
+ 	int ret;
+-
+-	snprintf(cli->name, sizeof(cli->name), "%s", sname);
+-	cli->drm = drm;
+-	mutex_init(&cli->mutex);
+-
+-	INIT_WORK(&cli->work, nouveau_cli_work);
+-	INIT_LIST_HEAD(&cli->worker);
+-	mutex_init(&cli->lock);
+-
+ 	mutex_lock(&drm->client_mutex);
+ 	ret = nvif_client_ctor(&drm->_client, cli->name, &cli->base);
+ 	mutex_unlock(&drm->client_mutex);
+@@ -318,6 +323,8 @@ nouveau_cli_init(struct nouveau_drm *drm, const char *sname,
+ 	if (ret)
+ 		goto done;
+ 
++	/* Pairs with the lockless fast path in nouveau_cli(). */
++	smp_store_release(&cli->cli_inited, true);
+ 	return 0;
+ done:
+ 	if (ret)
+@@ -645,7 +652,11 @@ nouveau_drm_device_init(struct nouveau_drm *drm)
+ 	if (!drm->sched_wq)
+ 		return -ENOMEM;
+ 
+-	ret = nouveau_cli_init(drm, "DRM", &drm->client);
++	nouveau_cli_lazy_only(drm, "DRM", &drm->client);
++
++	mutex_lock(&drm->client.mutex);
++	ret = nouveau_cli_init_locked(&drm->client);
++	mutex_unlock(&drm->client.mutex);
+ 	if (ret)
+ 		goto fail_wq;
+ 	/*
+@@ -1259,13 +1270,9 @@ nouveau_drm_open(struct drm_device *dev, struct drm_file *fpriv)
+ 	struct nouveau_drm *drm = nouveau_drm(dev);
+ 	struct nouveau_cli *cli;
+ 	char name[32];
+-	int ret;
+ 
+-	/* need to bring up power immediately if opening device */
+-	ret = pm_runtime_get_sync(dev->dev);
+-	if (ret < 0 && ret != -EACCES) {
+-		pm_runtime_put_autosuspend(dev->dev);
+-		return ret;
++	if (!(cli = kzalloc_obj(*cli))) {
++		return -ENOMEM;
+ 	}
+ 
+ 	rcu_read_lock();
+@@ -1273,14 +1280,7 @@ nouveau_drm_open(struct drm_device *dev, struct drm_file *fpriv)
+ 		 current->comm, pid_nr(rcu_dereference(fpriv->pid)));
+ 	rcu_read_unlock();
+ 
+-	if (!(cli = kzalloc_obj(*cli))) {
+-		ret = -ENOMEM;
+-		goto done;
+-	}
+-
+-	ret = nouveau_cli_init(drm, name, cli);
+-	if (ret)
+-		goto done;
++	nouveau_cli_lazy_only(drm, name, cli);
+ 
+ 	fpriv->driver_priv = cli;
+ 
+@@ -1288,20 +1288,14 @@ nouveau_drm_open(struct drm_device *dev, struct drm_file *fpriv)
+ 	list_add(&cli->head, &drm->clients);
+ 	mutex_unlock(&drm->clients_lock);
+ 
+-done:
+-	if (ret && cli)
+-		kfree(cli);
+-
+-	pm_runtime_mark_last_busy(dev->dev);
+-	pm_runtime_put_autosuspend(dev->dev);
+-	return ret;
++	return 0;
+ }
+ 
+ static void
+ nouveau_drm_postclose(struct drm_device *dev, struct drm_file *fpriv)
+ {
+-	struct nouveau_cli *cli = nouveau_cli(fpriv);
+ 	struct nouveau_drm *drm = nouveau_drm(dev);
++	struct nouveau_cli *cli = nouveau_cli_ptr(fpriv);
+ 	int dev_index;
+ 
+ 	/*
+@@ -1313,7 +1307,10 @@ nouveau_drm_postclose(struct drm_device *dev, struct drm_file *fpriv)
+ 	if (!drm_dev_enter(dev, &dev_index))
+ 		return;
+ 
+-	pm_runtime_get_sync(dev->dev);
++	bool do_pm = cli->cli_inited;
++
++	if (do_pm)
++		pm_runtime_get_sync(dev->dev);
+ 
+ 	mutex_lock(&cli->mutex);
+ 	if (cli->abi16)
+@@ -1326,8 +1323,10 @@ nouveau_drm_postclose(struct drm_device *dev, struct drm_file *fpriv)
+ 
+ 	nouveau_cli_fini(cli);
+ 	kfree(cli);
+-	pm_runtime_mark_last_busy(dev->dev);
+-	pm_runtime_put_autosuspend(dev->dev);
++	if (do_pm) {
++		pm_runtime_mark_last_busy(dev->dev);
++		pm_runtime_put_autosuspend(dev->dev);
++	}
+ 	drm_dev_exit(dev_index);
+ }
+ 
+@@ -1359,6 +1358,31 @@ nouveau_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 	struct drm_file *filp = file->private_data;
+ 	struct drm_device *dev = filp->minor->dev;
+ 	long ret;
++	int nv_cmd = _IOC_NR(cmd) - DRM_COMMAND_BASE;
++
++	/*
++	 * Some ioctls can be called without powering up the GPU.
++	 *
++	 * NVIF figures this out internally, other ioctls,
++	 * just list the few that are made safe.
++	 */
++	switch (nv_cmd) {
++	case DRM_NOUVEAU_NVIF:
++		ret = nouveau_abi16_ioctl(filp, (void __user *)arg, _IOC_SIZE(cmd), false);
++		if (ret != -EDEADLK)
++			return ret;
++		break;
++	default:
++		if (nv_cmd == DRM_NOUVEAU_GETPARAM ||
++		    nv_cmd == DRM_NOUVEAU_VM_INIT ||
++		    nv_cmd == DRM_NOUVEAU_GET_ZCULL_INFO ||
++		    cmd == DRM_IOCTL_VERSION ||
++		    cmd == DRM_IOCTL_GET_CAP) {
++			ret = drm_ioctl(file, cmd, arg);
++			if (ret != -EDEADLK)
++				return ret;
++		}
++	}
+ 
+ 	ret = pm_runtime_get_sync(dev->dev);
+ 	if (ret < 0 && ret != -EACCES) {
+@@ -1366,9 +1390,9 @@ nouveau_drm_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+ 		return ret;
+ 	}
+ 
+-	switch (_IOC_NR(cmd) - DRM_COMMAND_BASE) {
++	switch (nv_cmd) {
+ 	case DRM_NOUVEAU_NVIF:
+-		ret = nouveau_abi16_ioctl(filp, (void __user *)arg, _IOC_SIZE(cmd));
++		ret = nouveau_abi16_ioctl(filp, (void __user *)arg, _IOC_SIZE(cmd), true);
+ 		break;
+ 	default:
+ 		ret = drm_ioctl(file, cmd, arg);
+diff --git a/drivers/gpu/drm/nouveau/nouveau_drv.h b/drivers/gpu/drm/nouveau/nouveau_drv.h
+index 5fc75dc750ed..4ea52acfaa4c 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_drv.h
++++ b/drivers/gpu/drm/nouveau/nouveau_drv.h
+@@ -104,6 +104,7 @@ struct nouveau_cli {
+ 		bool disabled;
+ 	} uvmm;
+ 
++	bool cli_inited;
+ 	struct nouveau_sched *sched;
+ 
+ 	const struct nvif_mclass *mem;
+@@ -130,19 +131,8 @@ struct nouveau_cli_work {
+ static inline struct nouveau_uvmm *
+ nouveau_cli_uvmm(struct nouveau_cli *cli)
+ {
+-	return cli ? cli->uvmm.ptr : NULL;
+-}
+-
+-static inline struct nouveau_uvmm *
+-nouveau_cli_uvmm_locked(struct nouveau_cli *cli)
+-{
+-	struct nouveau_uvmm *uvmm;
+-
+-	mutex_lock(&cli->mutex);
+-	uvmm = nouveau_cli_uvmm(cli);
+-	mutex_unlock(&cli->mutex);
+-
+-	return uvmm;
++	/* pairs with release in nouveau_uvmm_ioctl_vm_init */
++	return cli ? smp_load_acquire(&cli->uvmm.ptr) : NULL;
+ }
+ 
+ static inline struct nouveau_vmm *
+@@ -160,6 +150,33 @@ nouveau_cli_vmm(struct nouveau_cli *cli)
+ 	return &cli->vmm;
+ }
+ 
++int nouveau_uvmm_init_nvif_vmm(struct nouveau_cli *cli);
++
++static inline int uvmm_check_and_init(struct nouveau_cli *cli)
++{
++	struct nouveau_uvmm *uvmm = nouveau_cli_uvmm(cli);
++	int ret;
++
++	/* pairs with release in this function */
++	if (!uvmm || smp_load_acquire(&uvmm->vmm_init_done))
++		return 0;
++
++	/* Locking order is cli->mutex -> uvmm->mutex; CHANNEL_ALLOC
++	 * arrives holding cli->mutex from nouveau_abi16_get().
++	 */
++	mutex_lock(&uvmm->mutex);
++	ret = 0;
++	if (!READ_ONCE(uvmm->vmm_init_done)) {
++		ret = nouveau_uvmm_init_nvif_vmm(cli);
++		if (!ret)
++			smp_store_release(&uvmm->vmm_init_done, true); /* pairs with acquire in this function */
++
++	}
++	mutex_unlock(&uvmm->mutex);
++
++	return ret;
++}
++
+ static inline void
+ __nouveau_cli_disable_uvmm_noinit(struct nouveau_cli *cli)
+ {
+@@ -180,12 +197,39 @@ nouveau_cli_disable_uvmm_noinit(struct nouveau_cli *cli)
+ void nouveau_cli_work_queue(struct nouveau_cli *, struct dma_fence *,
+ 			    struct nouveau_cli_work *);
+ 
++int nouveau_cli_init_locked(struct nouveau_cli *cli);
++
+ static inline struct nouveau_cli *
+-nouveau_cli(struct drm_file *fpriv)
++nouveau_cli_ptr(struct drm_file *fpriv)
+ {
+ 	return fpriv ? fpriv->driver_priv : NULL;
+ }
+ 
++static inline struct nouveau_cli *
++nouveau_cli(struct drm_file *fpriv)
++{
++	struct nouveau_cli *cli = nouveau_cli_ptr(fpriv);
++
++	if (cli) {
++		WARN_ON(pm_runtime_suspended(fpriv->minor->dev->dev));
++
++		/* Pairs with the lockless fast path in nouveau_cli_init_locked(). */
++		if (smp_load_acquire(&cli->cli_inited))
++			return cli;
++
++		mutex_lock(&cli->mutex);
++		if (!READ_ONCE(cli->cli_inited)) {
++			int ret = nouveau_cli_init_locked(cli);
++			if (ret != 0) {
++				mutex_unlock(&cli->mutex);
++				return NULL;
++			}
++		}
++		mutex_unlock(&cli->mutex);
++	}
++	return cli;
++}
++
+ static inline void
+ u_free(void *addr)
+ {
+diff --git a/drivers/gpu/drm/nouveau/nouveau_exec.c b/drivers/gpu/drm/nouveau/nouveau_exec.c
+index eea6619cffaa..4c71122268c2 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_exec.c
++++ b/drivers/gpu/drm/nouveau/nouveau_exec.c
+@@ -212,7 +212,7 @@ nouveau_exec_job_init(struct nouveau_exec_job **pjob,
+ 		struct drm_nouveau_exec_push *p = &__args->push.s[i];
+ 
+ 		if (unlikely(p->va_len > NV50_DMA_PUSH_MAX_LENGTH)) {
+-			NV_PRINTK(err, nouveau_cli(__args->file_priv),
++			NV_PRINTK(err, __args->chan->cli,
+ 				  "pushbuf size exceeds limit: 0x%x max 0x%x\n",
+ 				  p->va_len, NV50_DMA_PUSH_MAX_LENGTH);
+ 			return -EINVAL;
+@@ -352,7 +352,7 @@ nouveau_exec_ioctl_exec(struct drm_device *dev,
+ 			struct drm_file *file_priv)
+ {
+ 	struct nouveau_abi16 *abi16 = nouveau_abi16_get(file_priv);
+-	struct nouveau_cli *cli = nouveau_cli(file_priv);
++	struct nouveau_cli *cli = abi16->cli;
+ 	struct nouveau_abi16_chan *chan16;
+ 	struct nouveau_channel *chan = NULL;
+ 	struct nouveau_exec_job_args args = {};
+diff --git a/drivers/gpu/drm/nouveau/nouveau_gem.c b/drivers/gpu/drm/nouveau/nouveau_gem.c
+index 51188be57221..b9c94a1faed5 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_gem.c
++++ b/drivers/gpu/drm/nouveau/nouveau_gem.c
+@@ -96,7 +96,7 @@ nouveau_gem_object_del(struct drm_gem_object *gem)
+ int
+ nouveau_gem_object_open(struct drm_gem_object *gem, struct drm_file *file_priv)
+ {
+-	struct nouveau_cli *cli = nouveau_cli(file_priv);
++	struct nouveau_cli *cli = nouveau_cli_ptr(file_priv);
+ 	struct nouveau_bo *nvbo = nouveau_gem_object(gem);
+ 	struct nouveau_drm *drm = nouveau_bdev(nvbo->bo.bdev);
+ 	struct device *dev = drm->dev->dev;
+@@ -466,7 +466,7 @@ validate_init(struct nouveau_channel *chan, struct drm_file *file_priv,
+ 	      struct drm_nouveau_gem_pushbuf_bo *pbbo,
+ 	      int nr_buffers, struct validate_op *op)
+ {
+-	struct nouveau_cli *cli = nouveau_cli(file_priv);
++	struct nouveau_cli *cli = nouveau_cli_ptr(file_priv);
+ 	int trycnt = 0;
+ 	int ret = -EINVAL, i;
+ 	struct nouveau_bo *res_bo = NULL;
+@@ -756,7 +756,7 @@ nouveau_gem_ioctl_pushbuf(struct drm_device *dev, void *data,
+ 			  struct drm_file *file_priv)
+ {
+ 	struct nouveau_abi16 *abi16 = nouveau_abi16_get(file_priv);
+-	struct nouveau_cli *cli = nouveau_cli(file_priv);
++	struct nouveau_cli *cli = abi16->cli;
+ 	struct nouveau_abi16_chan *temp;
+ 	struct nouveau_drm *drm = nouveau_drm(dev);
+ 	struct drm_nouveau_gem_pushbuf *req = data;
+diff --git a/drivers/gpu/drm/nouveau/nouveau_sched.c b/drivers/gpu/drm/nouveau/nouveau_sched.c
+index 680ddffefca1..1b94076c5834 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_sched.c
++++ b/drivers/gpu/drm/nouveau/nouveau_sched.c
+@@ -32,7 +32,7 @@ nouveau_job_init(struct nouveau_job *job,
+ 	INIT_LIST_HEAD(&job->entry);
+ 
+ 	job->file_priv = args->file_priv;
+-	job->cli = nouveau_cli(args->file_priv);
++	job->cli = nouveau_cli_ptr(args->file_priv);
+ 	job->sched = sched;
+ 
+ 	job->sync = args->sync;
+diff --git a/drivers/gpu/drm/nouveau/nouveau_uvmm.c b/drivers/gpu/drm/nouveau/nouveau_uvmm.c
+index 2026fe6b48c6..3d486379ffe3 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_uvmm.c
++++ b/drivers/gpu/drm/nouveau/nouveau_uvmm.c
+@@ -91,7 +91,7 @@ static int
+ nouveau_uvmm_vmm_sparse_ref(struct nouveau_uvmm *uvmm,
+ 			    u64 addr, u64 range)
+ {
+-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
++	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
+ 
+ 	return nvif_vmm_raw_sparse(vmm, addr, range, true);
+ }
+@@ -100,7 +100,7 @@ static int
+ nouveau_uvmm_vmm_sparse_unref(struct nouveau_uvmm *uvmm,
+ 			      u64 addr, u64 range)
+ {
+-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
++	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
+ 
+ 	return nvif_vmm_raw_sparse(vmm, addr, range, false);
+ }
+@@ -109,7 +109,7 @@ static int
+ nouveau_uvmm_vmm_get(struct nouveau_uvmm *uvmm,
+ 		     u64 addr, u64 range, u8 page_shift)
+ {
+-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
++	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
+ 
+ 	return nvif_vmm_raw_get(vmm, addr, range, page_shift);
+ }
+@@ -118,7 +118,7 @@ static int
+ nouveau_uvmm_vmm_put(struct nouveau_uvmm *uvmm,
+ 		     u64 addr, u64 range, u8 page_shift)
+ {
+-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
++	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
+ 
+ 	return nvif_vmm_raw_put(vmm, addr, range, page_shift);
+ }
+@@ -127,7 +127,7 @@ static int
+ nouveau_uvmm_vmm_unmap(struct nouveau_uvmm *uvmm,
+ 		       u64 addr, u64 range, u8 page_shift, bool sparse)
+ {
+-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
++	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
+ 
+ 	return nvif_vmm_raw_unmap(vmm, addr, range, page_shift, sparse);
+ }
+@@ -138,7 +138,7 @@ nouveau_uvmm_vmm_map(struct nouveau_uvmm *uvmm,
+ 		     u64 bo_offset, u8 kind,
+ 		     struct nouveau_mem *mem)
+ {
+-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
++	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
+ 	union {
+ 		struct gf100_vmm_map_v0 gf100;
+ 	} args;
+@@ -481,7 +481,7 @@ select_page_shift(struct nouveau_uvmm *uvmm, struct drm_gpuva_op_map *op)
+ 		return nvbo->page;
+ 
+ 	struct nouveau_mem *mem = nouveau_mem(nvbo->bo.resource);
+-	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
++	struct nvif_vmm *vmm = uvmm_nvif_vmm(uvmm);
+ 	int i;
+ 
+ 	/* If the given granularity doesn't fit, let's find one that will fit. */
+@@ -1807,6 +1807,23 @@ nouveau_uvmm_vm_bind_ufree(struct nouveau_uvmm_bind_job_args *args)
+ 	u_free(args->out_sync.s);
+ }
+ 
++int
++nouveau_uvmm_init_nvif_vmm(struct nouveau_cli *cli)
++{
++	int ret;
++	struct nouveau_uvmm *uvmm = nouveau_cli_uvmm(cli);
++
++	ret = nvif_vmm_ctor(&cli->mmu, "uvmm",
++			    cli->vmm.vmm.object.oclass, RAW,
++			    uvmm->kernel_managed_addr,
++			    uvmm->kernel_managed_size,
++			    NULL, 0, &uvmm->vmm.vmm);
++	if (ret)
++		return ret;
++	uvmm->vmm_init_done = true;
++	return 0;
++}
++
+ int
+ nouveau_uvmm_ioctl_vm_bind(struct drm_device *dev,
+ 			   void *data,
+@@ -1817,9 +1834,13 @@ nouveau_uvmm_ioctl_vm_bind(struct drm_device *dev,
+ 	struct drm_nouveau_vm_bind *req = data;
+ 	int ret = 0;
+ 
+-	if (unlikely(!nouveau_cli_uvmm_locked(cli)))
++	if (unlikely(!nouveau_cli_uvmm(cli)))
+ 		return -ENOSYS;
+ 
++	ret = uvmm_check_and_init(cli);
++	if (ret)
++		return ret;
++
+ 	ret = nouveau_uvmm_vm_bind_ucopy(&args, req);
+ 	if (ret)
+ 		return ret;
+@@ -1902,7 +1923,7 @@ nouveau_uvmm_ioctl_vm_init(struct drm_device *dev,
+ 			   struct drm_file *file_priv)
+ {
+ 	struct nouveau_uvmm *uvmm;
+-	struct nouveau_cli *cli = nouveau_cli(file_priv);
++	struct nouveau_cli *cli = nouveau_cli_ptr(file_priv);
+ 	struct drm_device *drm = cli->drm->dev;
+ 	struct drm_gem_object *r_obj;
+ 	struct drm_nouveau_vm_init *init = data;
+@@ -1950,22 +1971,16 @@ nouveau_uvmm_ioctl_vm_init(struct drm_device *dev,
+ 	/* GPUVM takes care from here on. */
+ 	drm_gem_object_put(r_obj);
+ 
+-	ret = nvif_vmm_ctor(&cli->mmu, "uvmm",
+-			    cli->vmm.vmm.object.oclass, RAW,
+-			    init->kernel_managed_addr,
+-			    init->kernel_managed_size,
+-			    NULL, 0, &uvmm->vmm.vmm);
+-	if (ret)
+-		goto out_gpuvm_fini;
+-
++	uvmm->kernel_managed_addr = init->kernel_managed_addr;
++	uvmm->kernel_managed_size = init->kernel_managed_size;
++	uvmm->vmm_init_done = false;
+ 	uvmm->vmm.cli = cli;
+-	cli->uvmm.ptr = uvmm;
++	/* pairs with acquire in nouveau_cli_uvmm */
++	smp_store_release(&cli->uvmm.ptr, uvmm);
+ 	mutex_unlock(&cli->mutex);
+ 
+ 	return 0;
+ 
+-out_gpuvm_fini:
+-	drm_gpuvm_put(&uvmm->base);
+ out_unlock:
+ 	mutex_unlock(&cli->mutex);
+ 	return ret;
+diff --git a/drivers/gpu/drm/nouveau/nouveau_uvmm.h b/drivers/gpu/drm/nouveau/nouveau_uvmm.h
+index 51925711ae90..9b183813f51d 100644
+--- a/drivers/gpu/drm/nouveau/nouveau_uvmm.h
++++ b/drivers/gpu/drm/nouveau/nouveau_uvmm.h
+@@ -12,6 +12,9 @@ struct nouveau_uvmm {
+ 	struct nouveau_vmm vmm;
+ 	struct maple_tree region_mt;
+ 	struct mutex mutex;
++	bool vmm_init_done;
++	u64 kernel_managed_addr;
++	u64 kernel_managed_size;
+ };
+ 
+ struct nouveau_uvma_region {
+@@ -41,6 +44,13 @@ struct nouveau_uvma {
+ 
+ #define to_uvmm(x) uvmm_from_gpuvm((x)->va.vm)
+ 
++static inline struct nvif_vmm *
++uvmm_nvif_vmm(struct nouveau_uvmm *uvmm)
++{
++	WARN_ON(!uvmm->vmm_init_done);
++	return &uvmm->vmm.vmm;
++}
++
+ struct nouveau_uvmm_bind_job {
+ 	struct nouveau_job base;
+ 
+
+-- 
+2.56.1
