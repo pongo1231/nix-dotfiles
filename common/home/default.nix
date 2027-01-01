@@ -119,6 +119,7 @@ args:
         memory.backend = "mnemopi";
         autolearn.enabled = true;
         setupVersion = 2;
+        python.interpreter = "${pkgs.python3}/bin/python3";
       };
     };
   };
