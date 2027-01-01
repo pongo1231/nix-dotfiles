@@ -7,6 +7,20 @@ let
   inherit (prev) lib;
 in
 {
+  # vaa 0.2.1 still uses the legacy [tool.flit.metadata] table and deal
+  # requires flit_core<4, both of which flit-core 4 rejects. Keep building
+  # them with the 3.x backend.
+  python314 = prev.python314.override {
+    packageOverrides = pfinal: pprev: {
+      vaa = pprev.vaa.overridePythonAttrs (_old: {
+        nativeBuildInputs = [ pfinal.flit-core_3 ];
+      });
+      deal = pprev.deal.overridePythonAttrs (_old: {
+        build-system = [ pfinal.flit-core_3 ];
+      });
+    };
+  };
+
   linuxPackages_latest = prev.linuxPackages_latest.extend (
     final': prev': {
       opensnitch-ebpf = prev'.opensnitch-ebpf.overrideAttrs (prev'': {
