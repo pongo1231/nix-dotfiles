@@ -1,0 +1,77 @@
+From: omp <omp@localhost>
+Subject: virtio-input-hid: make Windows vioinput expose virtio-multitouch as touchscreen
+
+Windows vioinput's HIDTabletProbe() requires exactly two non-MT absolute
+axes (ABS_X and ABS_Y) to be present in the EV_ABS bitmap, even for
+identifiable multitouch (ABS_MT_SLOT/ABS_MT_TRACKING_ID). Without them
+the device fails to start with Code 10 (STATUS_INSUFFICIENT_RESOURCES).
+
+Advertise ABS_X and ABS_Y (and their absinfo) alongside the MT axes.
+Also stop virtio_input_extend_config() from dropping axis code zero:
+ABS_X is code 0 and was silently skipped, leaving only ABS_Y.
+
+Finally, advertise only BTN_TOUCH in the EV_KEY bitmap. HIDMouseProbe()
+runs before HIDTabletProbe() and consumes ABS_X/ABS_Y whenever mouse
+buttons (BTN_LEFT/BTN_RIGHT/...) are present, causing the device to be
+enumerated as a mouse instead of a touchscreen. A real touchscreen has
+BTN_TOUCH without mouse buttons.
+
+--- a/hw/input/virtio-input-hid.c
++++ b/hw/input/virtio-input-hid.c
+@@ -64,7 +64,7 @@
+     memset(&ext, 0, sizeof(ext));
+     for (i = 0; i < mapsize; i++) {
+         bit = map[i];
+-        if (!bit) {
++        if (!bit && !(select == VIRTIO_INPUT_CFG_EV_BITS && subsel == EV_ABS)) {
+             continue;
+         }
+         byte = bit / 8;
+@@ -469,6 +469,18 @@
+         },
+     },{
+         .select    = VIRTIO_INPUT_CFG_ABS_INFO,
++        .subsel    = ABS_X,
++        .size      = sizeof(virtio_input_absinfo),
++        .u.abs.min = const_le32(INPUT_EVENT_ABS_MIN),
++        .u.abs.max = const_le32(INPUT_EVENT_ABS_MAX),
++    },{
++        .select    = VIRTIO_INPUT_CFG_ABS_INFO,
++        .subsel    = ABS_Y,
++        .size      = sizeof(virtio_input_absinfo),
++        .u.abs.min = const_le32(INPUT_EVENT_ABS_MIN),
++        .u.abs.max = const_le32(INPUT_EVENT_ABS_MAX),
++    },{
++        .select    = VIRTIO_INPUT_CFG_ABS_INFO,
+         .subsel    = ABS_MT_SLOT,
+         .size      = sizeof(virtio_input_absinfo),
+         .u.abs.min = const_le32(INPUT_EVENT_SLOTS_MIN),
+@@ -503,16 +515,26 @@
+         INPUT_PROP_DIRECT,
+     };
+     unsigned short abs_bits[] = {
++        /* Windows vioinput's HIDTabletProbe requires the legacy absolute
++         * X/Y axes to be advertised even for identifiable multitouch. */
++        ABS_X,
++        ABS_Y,
+         ABS_MT_SLOT,
+         ABS_MT_TRACKING_ID,
+         ABS_MT_POSITION_X,
+         ABS_MT_POSITION_Y,
+     };
++    unsigned short touch_buttons[] = {
++        BTN_TOUCH,
++    };
+ 
+     vhid->handler = &virtio_multitouch_handler;
+     virtio_input_init_config(vinput, virtio_multitouch_config);
+-    virtio_input_extend_config(vinput, keymap_button,
+-                               ARRAY_SIZE(keymap_button),
++    /* Windows vioinput's HIDMouseProbe runs before HIDTabletProbe and consumes
++     * ABS_X/ABS_Y whenever mouse buttons are present. A touchscreen must not
++     * advertise BTN_LEFT/BTN_RIGHT/etc.; only BTN_TOUCH is needed. */
++    virtio_input_extend_config(vinput, touch_buttons,
++                               ARRAY_SIZE(touch_buttons),
+                                VIRTIO_INPUT_CFG_EV_BITS, EV_KEY);
+     virtio_input_extend_config(vinput, abs_props,
+                                ARRAY_SIZE(abs_props),

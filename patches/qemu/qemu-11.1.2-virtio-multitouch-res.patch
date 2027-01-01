@@ -1,0 +1,17 @@
+--- a/hw/input/virtio-input-hid.c
++++ b/hw/input/virtio-input-hid.c
+@@ -497,12 +497,14 @@
+         .size      = sizeof(virtio_input_absinfo),
+         .u.abs.min = const_le32(INPUT_EVENT_ABS_MIN),
+         .u.abs.max = const_le32(INPUT_EVENT_ABS_MAX),
++        .u.abs.res = const_le32(45),
+     },{
+         .select    = VIRTIO_INPUT_CFG_ABS_INFO,
+         .subsel    = ABS_MT_POSITION_Y,
+         .size      = sizeof(virtio_input_absinfo),
+         .u.abs.min = const_le32(INPUT_EVENT_ABS_MIN),
+         .u.abs.max = const_le32(INPUT_EVENT_ABS_MAX),
++        .u.abs.res = const_le32(67),
+     },
+     { /* end of list */ },
+ };

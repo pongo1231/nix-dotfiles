@@ -1,0 +1,215 @@
+--- a/include/ui/sdl2.h
++++ b/include/ui/sdl2.h
+@@ -21,6 +21,7 @@
+ # include <SDL_image.h>
+ #endif
+ 
++#include "ui/input.h"
+ #include "ui/kbd-state.h"
+ #ifdef CONFIG_OPENGL
+ # include "ui/egl-helpers.h"
+@@ -46,6 +47,7 @@
+     SDL_GLContext winctx;
+     QKbdState *kbd;
+     bool has_dmabuf;
++    struct touch_slot touch_slots[INPUT_EVENT_SLOTS_MAX];
+ #ifdef CONFIG_OPENGL
+     QemuGLShader *gls;
+     egl_fb guest_fb;
+--- a/ui/sdl2.c
++++ b/ui/sdl2.c
+@@ -33,6 +33,7 @@
+ #include "system/runstate-action.h"
+ #include "system/system.h"
+ #include "qemu/log.h"
++#include "qemu/error-report.h"
+ #include "qemu-main.h"
+ 
+ #ifdef CONFIG_X11
+@@ -590,6 +591,143 @@
+     qemu_input_event_sync();
+ }
+ 
++static void handle_fingertouch(SDL_Event *ev)
++{
++    struct sdl2_console *scon = get_scon_from_window(ev->tfinger.windowID);
++    Error *err = NULL;
++    InputMultiTouchType type;
++    int width, height, ww, wh, vx, vy, vw, vh;
++    uint64_t finger, slot;
++    double wx, wy, gx, gy;
++    bool outside;
++    const char *dbg = getenv("QEMU_SDL_TOUCH_DEBUG");
++
++    /* SDL2 can report windowID 0 for touch events on some backends.  With a
++     * single output there is no ambiguity, so do not drop the event. */
++    if (!scon && sdl2_num_outputs == 1) {
++        scon = &sdl2_console[0];
++    }
++    if (!scon || !qemu_console_is_graphic(scon->dcl.con) || !scon->surface) {
++        return;
++    }
++
++    switch (ev->type) {
++    case SDL_FINGERDOWN:
++        type = INPUT_MULTI_TOUCH_TYPE_BEGIN;
++        break;
++    case SDL_FINGERMOTION:
++        type = INPUT_MULTI_TOUCH_TYPE_UPDATE;
++        break;
++    case SDL_FINGERUP:
++        type = INPUT_MULTI_TOUCH_TYPE_END;
++        break;
++    default:
++        return;
++    }
++
++    width = surface_width(scon->surface);
++    height = surface_height(scon->surface);
++    SDL_GetWindowSize(scon->real_window, &ww, &wh);
++    if (width <= 0 || height <= 0 || ww <= 0 || wh <= 0) {
++        return;
++    }
++
++    /* GL (and 2D logical rendering) preserves the guest aspect ratio and
++     * letterboxes it inside the SDL window.  The scanout path blits the guest
++     * framebuffer across the whole window. */
++    vx = vy = 0;
++    vw = ww;
++    vh = wh;
++#ifdef CONFIG_OPENGL
++    if (!scon->scanout_mode) {
++#endif
++        float sw = (float)ww / width;
++        float sh = (float)wh / height;
++        if (sw < sh) {
++            int stripe = wh - wh * sw / sh;
++            vy = stripe / 2;
++            vh = wh - stripe;
++        } else {
++            int stripe = ww - ww * sh / sw;
++            vx = stripe / 2;
++            vw = ww - stripe;
++        }
++#ifdef CONFIG_OPENGL
++    }
++#endif
++
++    finger = ev->tfinger.fingerId;
++    if (finger > 0 && finger <= INPUT_EVENT_SLOTS_MAX) {
++        slot = finger - 1;
++    } else {
++        slot = finger % INPUT_EVENT_SLOTS_MAX;
++    }
++
++    wx = ev->tfinger.x * ww;
++    wy = ev->tfinger.y * wh;
++    outside = wx < vx || wx >= vx + vw || wy < vy || wy >= vy + vh;
++    if (outside && type != INPUT_MULTI_TOUCH_TYPE_END) {
++        if (dbg) {
++            fprintf(stderr, "sdl2-touch: outside type=%d win=%u finger=%" PRIu64
++                    " norm=(%.5f,%.5f) window=%dx%d viewport=%d,%d %dx%d"
++                    " scanout=%d surface=%dx%d\n",
++                    ev->type, ev->tfinger.windowID, finger,
++                    ev->tfinger.x, ev->tfinger.y, ww, wh,
++                    vx, vy, vw, vh,
++            #ifdef CONFIG_OPENGL
++                    scon->scanout_mode,
++            #else
++                    0,
++            #endif
++                    width, height);
++        }
++        return;
++    }
++    if (wx < vx) {
++        wx = vx;
++    } else if (wx > vx + vw) {
++        wx = vx + vw;
++    }
++    if (wy < vy) {
++        wy = vy;
++    } else if (wy > vy + vh) {
++        wy = vy + vh;
++    }
++    gx = (wx - vx) * width / vw;
++    gy = (wy - vy) * height / vh;
++    if (gx < 0) {
++        gx = 0;
++    } else if (gx > width) {
++        gx = width;
++    }
++    if (gy < 0) {
++        gy = 0;
++    } else if (gy > height) {
++        gy = height;
++    }
++
++    if (dbg) {
++        fprintf(stderr, "sdl2-touch: type=%d win=%u finger=%" PRIu64
++                " norm=(%.5f,%.5f) window=%dx%d viewport=%d,%d %dx%d"
++                " scanout=%d surface=%dx%d guest=(%.1f,%.1f)\n",
++                ev->type, ev->tfinger.windowID, finger,
++                ev->tfinger.x, ev->tfinger.y, ww, wh,
++                vx, vy, vw, vh,
++        #ifdef CONFIG_OPENGL
++                scon->scanout_mode,
++        #else
++                0,
++        #endif
++                width, height, gx, gy);
++    }
++
++    qemu_input_touch_event(scon->dcl.con, scon->touch_slots, slot,
++                           width, height, gx, gy, type, &err);
++    if (err) {
++        warn_report_err(err);
++    }
++}
++
+ static void handle_windowevent(SDL_Event *ev)
+ {
+     struct sdl2_console *scon = get_scon_from_window(ev->window.windowID);
+@@ -709,6 +847,12 @@
+             idle = 0;
+             handle_mousewheel(ev);
+             break;
++        case SDL_FINGERDOWN:
++        case SDL_FINGERMOTION:
++        case SDL_FINGERUP:
++            idle = 0;
++            handle_fingertouch(ev);
++            break;
+         case SDL_WINDOWEVENT:
+             handle_windowevent(ev);
+             break;
+@@ -901,7 +1045,7 @@
+ static void sdl2_display_init(DisplayState *ds, DisplayOptions *o)
+ {
+     uint8_t data = 0;
+-    int i;
++    int i, j;
+     SDL_SysWMinfo info;
+     SDL_Surface *icon = NULL;
+     char *dir;
+@@ -912,6 +1056,10 @@
+         SDL_LogSetAllPriority(SDL_LOG_PRIORITY_VERBOSE);
+     }
+ 
++#ifdef SDL_HINT_TOUCH_MOUSE_EVENTS
++    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
++#endif
++
+     if (SDL_Init(SDL_INIT_VIDEO)) {
+         fprintf(stderr, "Could not initialize SDL(%s) - exiting\n",
+                 SDL_GetError());
+@@ -961,6 +1109,9 @@
+         }
+         sdl2_console[i].idx = i;
+         sdl2_console[i].opts = o;
++        for (j = 0; j < INPUT_EVENT_SLOTS_MAX; j++) {
++            sdl2_console[i].touch_slots[j].tracking_id = -1;
++        }
+ #ifdef CONFIG_OPENGL
+         sdl2_console[i].opengl = display_opengl;
+         sdl2_console[i].dgc.ops = display_opengl ? &gl_ctx_ops : NULL;

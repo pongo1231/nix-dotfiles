@@ -18,6 +18,10 @@ let
         patches = (prev.patches or [ ]) ++ [
           (patch /qemu/qemu-11.1.2-yttrium.patch)
           (patch /qemu/qemu-11.1.2-spice-headless.patch)
+          (patch /qemu/qemu-11.1.2-sdl2-touch.patch)
+          (patch /qemu/qemu-11.1.2-sdl2-fullscreen.patch)
+          (patch /qemu/qemu-11.1.2-virtio-multitouch-abs.patch)
+          (patch /qemu/qemu-11.1.2-virtio-multitouch-res.patch)
         ];
       });
 in
