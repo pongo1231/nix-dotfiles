@@ -59,7 +59,9 @@ args:
       compsize
       git-extras
       reptyr
-      inputs.nix-alien.packages.${pkgs.stdenv.hostPlatform.system}.nix-alien
+      (inputs.nix-alien.packages.${pkgs.stdenv.hostPlatform.system}.nix-alien.override {
+        python3 = pkgs.python3;
+      })
       ps_mem
       procps
       borgbackup
