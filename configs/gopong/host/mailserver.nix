@@ -28,9 +28,9 @@ withSecrets "pongo"
       config.mailserver.fqdn
       "gopong.dev"
     ];
-    mailDirectory = "/var/lib/vmail";
-    enableSubmission = true;
-    loginAccounts = {
+    storage.path = "/var/lib/vmail";
+    listeners.submission.enable = true;
+    accounts = {
       "pongo@${config.mailserver.fqdn}" = {
         hashedPasswordFile = config.sops.secrets."emails/pongo".path;
         aliases = [
@@ -62,4 +62,5 @@ withSecrets "pongo"
   };
 
   services.knot-resolver.enable = true;
+  services.resolved.enable = false;
 }

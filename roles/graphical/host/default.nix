@@ -49,7 +49,7 @@
 
     power-profiles-daemon.enable = true;
 
-    kmscon.hwRender = true;
+    kmscon.config.hwaccel = true;
 
     udev.packages = [ pkgs.ddcutil ];
   };
