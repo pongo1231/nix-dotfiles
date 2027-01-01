@@ -33,6 +33,8 @@
   services = {
     xserver.xkb.layout = "de";
 
+    scx-loader.config.default_sched = "scx_lavd";
+
     pipewire = {
       enable = true;
       alsa.enable = true;
