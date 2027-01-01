@@ -19,7 +19,6 @@
 
       vulkanDrivers = [
         "amd"
-        "gfxstream"
         "intel"
         "microsoft-experimental"
         "swrast"
@@ -44,8 +43,8 @@
           domain = "gitlab.freedesktop.org";
           owner = "mesa";
           repo = "mesa";
-          rev = "4c94de19e92b32989cf61b598c52a995694ac56f";
-          hash = "sha256-A0cUFDjAFdXceWWlEsTlcuMskb7NDhoxXGAxJwuF2oY=";
+          rev = "44945d704522ab12da29e6ab039c437337e2ee10";
+          hash = "sha256-sRd+ftlCjw5pn3A2X9Olx/wOZZbCWqFp9pSP5Mj9I1Y=";
         };
 
         venusProtocolSrc = pkgs.fetchFromGitLab {
@@ -56,13 +55,17 @@
           hash = "sha256-bAluuOyWMWwgKkXrJ9TkgJv6a60xJ89bNcxI34irlGc=";
         };
 
-        patches = prev.patches ++ [
-          (pkgs.fetchpatch {
-            url = "https://gitlab.com/evlaV/mesa/-/commit/e682bb001fc4e85ab191c1557692ebad5a4ee8af.patch";
-            hash = "sha256-E5GItsdehLHxkgSUPQgfZxv67/+YVoTyMDr1738hq9Y=";
-          })
-          (patch /mesa/27/vendor-venus-protocol.patch)
-        ];
+        # This revision already contains the 32-bit panfrost fix that nixpkgs
+        # carries as a separate patch; applying it again fails the patch phase.
+        patches =
+          lib.filter (p: !(lib.hasInfix "e47f53b945d1e9e1fe1d1ed617835c9d7aa0d470" (toString p))) prev.patches
+          ++ [
+            (pkgs.fetchpatch {
+              url = "https://gitlab.com/evlaV/mesa/-/commit/e682bb001fc4e85ab191c1557692ebad5a4ee8af.patch";
+              hash = "sha256-E5GItsdehLHxkgSUPQgfZxv67/+YVoTyMDr1738hq9Y=";
+            })
+            (patch /mesa/27/vendor-venus-protocol.patch)
+          ];
 
         postPatch = (prev.postPatch or "") + ''
           # venus-protocol is a meson subproject (wrap-git) in newer mesa,
