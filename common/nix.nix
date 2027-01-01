@@ -34,11 +34,16 @@
       };
 
     extraOptions = ''
-      experimental-features = nix-command flakes
       keep-outputs = true
     '';
 
-    settings = lib.optionalAttrs (configInfo.type == "host") {
+    settings = {
+      experimental-features = [
+        "nix-command"
+        "flakes"
+      ];
+    }
+    // lib.optionalAttrs (configInfo.type == "host") {
       auto-optimise-store = true;
       allowed-users = [ "@users" ];
       trusted-users = [ "@wheel" ];
