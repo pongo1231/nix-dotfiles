@@ -7,13 +7,13 @@
 }:
 buildGoModule (finalAttrs: {
   pname = "distrobox";
-  version = "2.0.0-rc.5-unstable-2026-12-15";
+  version = "2.0.0-rc.5-unstable-2026-12-31";
 
   src = fetchFromGitHub {
     owner = "89luca89";
     repo = "distrobox";
-    rev = "0eff968385ceb49666b15e184834d335f394c959";
-    hash = "sha256-YMaaXHt35Mlotm7NCsJEKAQt/8PNRqbgQTxIUXSbHy8=";
+    rev = "05eb2e2e789ced3fc984c12d7ced14e715e66b04";
+    hash = "sha256-29jdEP+YFSq/QoY7NdPOE7wArOc6Fh1bzFV4bCMv7qE=";
   };
 
   vendorHash = "sha256-ZojKkOJiEiRWby1oTIh7pxvgGXHtkORDsFGCyIoYB7M=";
