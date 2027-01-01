@@ -13,4 +13,9 @@
 
     kernelParams.remove = [ "threadirqs" ];
   };
+
+  home.omp.crossCompile = {
+    host = "x86_64-linux";
+    target = "aarch64-multiplatform";
+  };
 }

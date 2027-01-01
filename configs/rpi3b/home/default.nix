@@ -1,4 +1,0 @@
-{ ... }:
-{
-  programs.omp.enable = false;
-}
