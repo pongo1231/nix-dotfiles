@@ -23,7 +23,7 @@ args:
   pongo = args;
 
   system = {
-    stateVersion = "25.11";
+    stateVersion = "27.05";
 
     nixos-init.enable = lib.mkDefault true;
     etc.overlay.enable = lib.mkDefault true;

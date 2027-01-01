@@ -29,7 +29,7 @@ args:
     username = user;
     homeDirectory = "/home/${user}";
 
-    stateVersion = "25.11";
+    stateVersion = "27.05";
 
     sessionVariables.EDITOR = "micro";
 
